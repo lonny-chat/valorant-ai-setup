@@ -13,12 +13,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install UPX
+        run: choco install upx -y
       - name: Install dependencies
         run: |
           pip install pyinstaller pyautogui mss pillow rapidocr-onnxruntime numpy
       - name: Build EXE
         run: |
-          pyinstaller --onefile --windowed --name "ValorantAI改键" --collect-all rapidocr_onnxruntime --collect-all onnxruntime main.py
+          pyinstaller --onefile --windowed --name "ValorantAI改键" --collect-all rapidocr_onnxruntime --collect-all onnxruntime --upx-dir "C:\ProgramData\chocolatey\bin" main.py
       - name: Upload EXE
         uses: actions/upload-artifact@v4
         with:
