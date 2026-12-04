@@ -15,10 +15,10 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: |
-          pip install pyinstaller pyautogui mss pillow pytesseract
+          pip install pyinstaller pyautogui mss pillow rapidocr-onnxruntime numpy
       - name: Build EXE
         run: |
-          pyinstaller --onefile --windowed --name "ValorantAI改键" main.py
+          pyinstaller --onefile --windowed --name "ValorantAI改键" --collect-all rapidocr_onnxruntime --collect-all onnxruntime main.py
       - name: Upload EXE
         uses: actions/upload-artifact@v4
         with:
