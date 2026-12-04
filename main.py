@@ -3,8 +3,9 @@
 ========================
 成品软件,双击即用,不用再装任何东西:
   - OCR 已内置(RapidOCR + ONNX),不用装 Tesseract
-  - 点“识别当前设置”:AI 自动读游戏里全部设置,显示在软件里
-  - 在软件里直接改,改完点“套用到游戏”,自动帮你改好
+  - 点“识别当前设置”:自动检测游戏进程,没开就自动启动游戏,
+    自动把游戏窗口提到前面、自动打开设置,AI 读全部设置显示在软件里
+  - 在软件里直接改,改完点“套用到游戏”,同理自动开游戏、自动进设置、自动改好
   - 开“自动监控”后换号会自动再套用
 
 覆盖全部 6 个主标签:通用 / 控制 / 准星 / 画面 / 音频 / 查看。
@@ -227,22 +228,46 @@ class AIEngine:
         return self._ocr
 
     # ---------- 游戏检测(多种方式,任一命中即算) ----------
-    def is_valorant_running(self):
+    # ---------- 游戏进程(查过:游戏本体进程叫 VALORANT-Win64-Shipping.exe,
+    # 启动器是 VALORANT.exe,Riot 客户端是 RiotClientServices.exe) ----------
+    GAME_PROCESSES = [
+        "VALORANT-Win64-Shipping.exe",  # 游戏本体(主窗口进程)
+        "VALORANT.exe",                 # 启动器/游戏入口
+        "RiotClientServices.exe",       # Riot 客户端
+    ]
+    GAME_LAUNCH_PATHS = [
+        r"C:\Riot Games\VALORANT\live\VALORANT.exe",
+        r"D:\Riot Games\VALORANT\live\VALORANT.exe",
+        r"E:\Riot Games\VALORANT\live\VALORANT.exe",
+        r"C:\Riot Games\Riot Client\RiotClientServices.exe",
+        r"D:\Riot Games\Riot Client\RiotClientServices.exe",
+        r"E:\Riot Games\Riot Client\RiotClientServices.exe",
+    ]
+
+    def find_game_processes(self):
+        """返回当前在跑的无畏契约相关进程名列表。"""
         import subprocess
-        # 方式1:进程名
+        found = []
         try:
-            out = subprocess.check_output(
-                ["tasklist", "/FI", "IMAGENAME eq VALORANT-Win64-Shipping.exe"],
-                text=True, errors="ignore")
-            if "VALORANT" in out:
-                return True
-        except Exception:
-            pass
-        # 方式2:窗口标题含 VALORANT
+            out = subprocess.check_output(["tasklist"], text=True, errors="ignore")
+            upper = out.upper()
+            for p in self.GAME_PROCESSES:
+                if p.upper() in upper:
+                    found.append(p)
+        except Exception as e:
+            self._log(f"查进程出错: {e}")
+        return found
+
+    def is_valorant_running(self):
+        found = self.find_game_processes()
+        if found:
+            self._log("检测到游戏进程: " + "、".join(found))
+            return True
+        # 兜底:窗口标题含 VALORANT / 无畏契约
         try:
             import ctypes
             user32 = ctypes.windll.user32
-            found = []
+            titles = []
             def enum_cb(hwnd, _):
                 try:
                     length = user32.GetWindowTextLengthW(hwnd)
@@ -250,15 +275,103 @@ class AIEngine:
                         buf = ctypes.create_unicode_buffer(length + 1)
                         user32.GetWindowTextW(hwnd, buf, length + 1)
                         if "VALORANT" in buf.value or "无畏契约" in buf.value:
-                            found.append(buf.value)
+                            titles.append(buf.value)
                 except Exception:
                     pass
                 return True
             cb = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)(enum_cb)
             user32.EnumWindows(cb, 0)
-            return bool(found)
+            if titles:
+                self._log("检测到游戏窗口: " + "、".join(titles))
+                return True
         except Exception:
+            pass
+        return False
+
+    def focus_game(self):
+        """把无畏契约窗口提到最前面,确保按键发给游戏。"""
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            target = []
+            def enum_cb(hwnd, _):
+                try:
+                    length = user32.GetWindowTextLengthW(hwnd)
+                    if length > 0:
+                        buf = ctypes.create_unicode_buffer(length + 1)
+                        user32.GetWindowTextW(hwnd, buf, length + 1)
+                        if "VALORANT" in buf.value or "无畏契约" in buf.value:
+                            target.append(hwnd)
+                except Exception:
+                    pass
+                return True
+            cb = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)(enum_cb)
+            user32.EnumWindows(cb, 0)
+            if target:
+                hwnd = target[0]
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                user32.SetForegroundWindow(hwnd)
+                time.sleep(0.8)
+                self._log("已把游戏窗口提到前面。")
+                return True
+        except Exception as e:
+            self._log(f"切到游戏窗口失败: {e}")
+        return False
+
+    def launch_game(self):
+        """游戏没开时自动启动:先找本机安装路径,找不到就用系统搜索。"""
+        import subprocess
+        for path in self.GAME_LAUNCH_PATHS:
+            if os.path.exists(path):
+                self._log(f"找到游戏: {path},正在启动…")
+                try:
+                    subprocess.Popen([path], shell=False)
+                except Exception as e:
+                    self._log(f"启动失败: {e}")
+                    continue
+                return True
+        # 兜底:在 C/D/E 盘搜 VALORANT.exe(只搜 Riot Games 目录,快)
+        self._log("常见路径没找到游戏,正在全盘搜 VALORANT.exe…")
+        for drive in ("C", "D", "E"):
+            base = f"{drive}:\\Riot Games"
+            if not os.path.isdir(base):
+                continue
+            for root, _, files in os.walk(base):
+                if "VALORANT.exe" in files:
+                    path = os.path.join(root, "VALORANT.exe")
+                    self._log(f"找到游戏: {path},正在启动…")
+                    subprocess.Popen([path], shell=False)
+                    return True
+                if root.count(os.sep) - base.count(os.sep) > 3:
+                    del _[:]
+        return False
+
+    def ensure_game_running(self, wait_seconds=150):
+        """点识别/套用时先保证游戏在跑:没开就自动启动并等它起来。"""
+        self._status("正在检测游戏…")
+        if self.is_valorant_running():
+            self._log("游戏已在运行。")
+            self.focus_game()
+            return True
+        self._log("游戏还没开,正在自动启动无畏契约…")
+        self._status("正在启动游戏…")
+        if not self.launch_game():
+            self._log("没找到游戏安装位置,请先手动打开一次游戏。")
+            self._status("没找到游戏")
             return False
+        # 等游戏进程出现
+        for i in range(wait_seconds // 5):
+            time.sleep(5)
+            if self.is_valorant_running():
+                self._log("游戏已启动。")
+                time.sleep(3)
+                self.focus_game()
+                return True
+            if i % 6 == 5:
+                self._log(f"还在等游戏启动…({(i + 1) * 5}s)")
+        self._log("等了很久游戏还没起来,请手动打开游戏后再试。")
+        self._status("游戏未启动")
+        return False
 
     def screenshot(self):
         pyautogui, mss, Image = self._import_gui()
@@ -345,6 +458,7 @@ class AIEngine:
     # ---------- 打开设置 ----------
     def open_settings(self):
         pyautogui, mss, Image = self._import_gui()
+        self.focus_game()
         pyautogui.press("esc")
         time.sleep(1.2)
         img = self.screenshot()
@@ -383,8 +497,8 @@ class AIEngine:
     # ---------- 识别:遍历全部标签,滚轮读全,回填 profile ----------
     def recognize_all(self, profile):
         """返回 (新 profile, 已识别数量, 未找到的列表)。"""
-        if not self.is_valorant_running():
-            self._log("没检测到无畏契约在运行,请先打开游戏。")
+        if not self.ensure_game_running():
+            self._log("游戏没开起来,识别取消。")
             self._status("未检测到游戏")
             return profile, 0, []
         self._status("正在识别…")
@@ -453,8 +567,8 @@ class AIEngine:
 
     # ---------- 套用:按软件里显示的 profile 改游戏 ----------
     def apply_all(self, profile):
-        if not self.is_valorant_running():
-            self._log("没检测到无畏契约在运行,请先打开游戏。")
+        if not self.ensure_game_running():
+            self._log("游戏没开起来,套用取消。")
             self._status("未检测到游戏")
             return 0
         self._status("正在套用…")
@@ -747,9 +861,10 @@ class App(tk.Tk):
 
     def _refresh_game_status(self):
         def check():
-            ok = self.engine.is_valorant_running()
+            found = self.engine.find_game_processes()
+            ok = bool(found)
             self.after(0, lambda: self.status_lbl.configure(
-                text="● 游戏运行中" if ok else "● 未检测到游戏",
+                text="● 游戏运行中:" + "/".join(f.replace(".exe", "") for f in found) if ok else "● 未检测到游戏",
                 foreground=GREEN if ok else RED))
         threading.Thread(target=check, daemon=True).start()
         self.after(5000, self._refresh_game_status)
