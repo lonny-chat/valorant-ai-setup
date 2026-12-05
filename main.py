@@ -1071,8 +1071,16 @@ def screen_hash(pil_img):
 
 
 def screen_thumb(pil_img):
-    """64x36 灰度缩略图的原始字节：到底判定用（v4.3，容差比对需要字节本身）。"""
-    return pil_img.convert("L").resize((64, 36)).tobytes()
+    """64x36 灰度缩略图的原始字节：到底判定用（v4.3，容差比对需要字节本身）。
+    v4.8：只取设置列表面板内部（x 0.12–0.88，y 0.20–0.90）再缩略——
+    整屏缩略图会把面板外动态游戏大厅背景也算进去，背景动画一变，
+    到底时两帧也对不上，翻页空转到 100 屏上限才停（用户反馈：翻到底
+    就不动、过好一会才动）；面板内部是静态 UI，到底时三帧即判停。
+    三处到底判定（识别翻页、套用第一遍、套用第二遍）都走这里，一并修好。"""
+    w, h = pil_img.size
+    panel = pil_img.crop((int(w * 0.12), int(h * 0.20),
+                          int(w * 0.88), int(h * 0.90)))
+    return panel.convert("L").resize((64, 36)).tobytes()
 
 
 def thumbs_similar(a, b, diff_thresh=8, max_frac=0.02):
@@ -1587,6 +1595,7 @@ class AIEngine:
                 no_progress += 1
                 if no_progress >= 3:
                     self._log(f"连续 3 屏画面无变化，已翻到底，共 {len(shots)} 屏。")
+                    self._status("已翻到底，正在识别…")
                     hit_cap = False
                     break
                 # 画面无变化：不追加重复底屏，再滚一次（可能只是动画帧/动态背景巧合）
@@ -2344,6 +2353,7 @@ class AIEngine:
                 no_progress += 1
                 if no_progress >= 3:
                     self._log(f"{tab}/{sub or '全部'} 连续 3 屏画面无变化，已翻到底。")
+                    self._status("已翻到底")
                     hit_cap = False
                     break
                 self.driver.scroll_page(-1)
@@ -2410,6 +2420,7 @@ class AIEngine:
                     no_progress += 1
                     if no_progress >= 3:
                         self._log(f"{tab}/{sub or '全部'} 第二遍连续 3 屏画面无变化，已翻到底。")
+                        self._status("已翻到底")
                         hit_cap = False
                         break
                     self.driver.scroll_page(-1)
@@ -2896,7 +2907,7 @@ class CapsuleButton(tk.Canvas):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Valorant 设置助手 v4.7")
+        self.title("Valorant 设置助手 v4.8")
         self.geometry("960x640")  # v4.2：按钮从 5 个加到 8 个（预设×2 + 停止），900 宽装不下
         self.minsize(900, 600)
         self.configure(bg=BG)
