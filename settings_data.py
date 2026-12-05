@@ -1,15 +1,15 @@
 """v4 设置项数据：由 v4-settings-list.md 生成 + 人工补充的别名/选项/量程。
 生成方式：解析清单文档的表格，勿手改行；补充表在文件下半部分。
-总计 298 项（按标签页：通用 33、控制 82、准星 45、视频 55、音频 32、观战 51；
+总计 298 项（按标签页：通用 33、控制 82、准星 45、画面 55、音频 32、观战 51；
 K59–K69 与 K94–K113 属观战-控制子页，ID 仍以 K 开头）。
 v4.1（2026-12-05）：按用户 40 张国服实拍逐字校对——改名 100+ 处、新增 66 项、
-删除 C23/C34（链条图标不存在）；子标签按实拍修正（视频 通用/图形质量/数据，
+删除 C23/C34（链条图标不存在）；子标签按实拍修正（画面 通用/图形质量/数据，
 音频 音效/语音聊天/语音，控制 操作/装备/界面/沟通）；V01 显示模式永不应用（见文件末）。
 2026-12-05 第二轮调研修正：删除 V16（与 G02 同项，游戏内只有一处）；
 删除 A22（Riot 官方 2026-05-25 语音排障指南：团队语音仅按键说话，无此项）。
 """
 
-TAB_ORDER = ["通用", "控制", "准星", "视频", "音频", "观战"]
+TAB_ORDER = ["通用", "控制", "准星", "画面", "音频", "观战"]
 CONTROL_SUBTABS = ["操作", "装备", "界面", "沟通"]  # 实拍顺序：操作/装备/界面/沟通（v4 写错成操作/装备/沟通/界面）
 SPECTATE_SUBTABS = ["通用", "控制"]  # 观战页两个子标签（v4.1 新增：S 项在通用，K59+ 项在控制）
 CROSSHAIR_SUBTABS = ["通用", "主要", "开镜瞄准", "狙击瞄准镜"]  # 准星页四个子标签（v4.1 新增）
@@ -210,61 +210,61 @@ SETTINGS_DEF = [
     ('C44', '准星', '狙击瞄准镜', '狙击镜', '自定义颜色', 'Sniper Scope Center Dot Custom Color', 'slider'),
     ('C45', '准星', '狙击瞄准镜', '狙击镜', '中心点厚度', 'Sniper Scope Center Dot Thickness', 'slider'),
     ('C46', '准星', '狙击瞄准镜', '狙击镜', '中心点不透明度', 'Sniper Scope Center Dot Opacity', 'slider'),
-    ('V01', '视频', '通用', '通用', '显示模式', 'Display Mode', 'choice'),
-    ('V02', '视频', '通用', '通用', '分辨率', 'Resolution', 'choice'),
-    ('V03', '视频', '通用', '通用', '显示器', 'Monitor', 'choice'),
-    ('V04', '视频', '通用', '通用', '宽高比', 'Aspect Ratio', 'choice'),
-    ('V05', '视频', '通用', '通用', '拉伸模式', 'Aspect Ratio Method', 'choice'),
-    ('V06', '视频', '通用', '通用', '使用电池时限制FPS', 'Limit FPS on Battery', 'toggle'),
-    ('V07', '视频', '通用', '通用', '使用电池时FPS上限', 'Max FPS on Battery', 'slider'),
-    ('V08', '视频', '通用', '通用', '限制菜单FPS', 'Limit FPS in Menus', 'toggle'),
-    ('V09', '视频', '通用', '通用', '菜单FPS上限', 'Max FPS in Menus', 'slider'),
-    ('V10', '视频', '通用', '通用', '后台运行时限制FPS', 'Limit FPS in Background', 'toggle'),
-    ('V11', '视频', '通用', '通用', '后台运行时FPS上限', 'Max FPS in Background', 'slider'),
-    ('V12', '视频', '通用', '通用', '总是限制帧率', 'Limit FPS Always', 'toggle'),
-    ('V13', '视频', '通用', '通用', '始终最高FPS', 'Max FPS Always', 'slider'),
-    ('V14', '视频', '通用', '通用', 'NVIDIA Reflex 低延迟', 'NVIDIA Reflex Low Latency', 'choice'),
-    ('V15', '视频', '通用', '通用', 'AMD Anti-Lag 2', 'AMD Anti-Lag 2', 'toggle'),
-    ('V17', '视频', '图形质量', '图形质量', '多线程渲染', 'Multithreaded Rendering', 'toggle'),
-    ('V18', '视频', '图形质量', '图形质量', '材质质量', 'Material Quality', 'choice'),
-    ('V19', '视频', '图形质量', '图形质量', '纹理质量', 'Texture Quality', 'choice'),
-    ('V20', '视频', '图形质量', '图形质量', '细节质量', 'Detail Quality', 'choice'),
-    ('V21', '视频', '图形质量', '图形质量', '界面质量', 'UI Quality', 'choice'),
-    ('V22', '视频', '图形质量', '图形质量', '渐晕', 'Vignette', 'toggle'),
-    ('V23', '视频', '图形质量', '图形质量', '垂直同步', 'V-Sync', 'toggle'),
-    ('V24', '视频', '图形质量', '图形质量', '抗锯齿', 'Anti-Aliasing', 'choice'),
-    ('V25', '视频', '图形质量', '图形质量', '各向异性过滤', 'Anisotropic Filtering', 'choice'),
-    ('V26', '视频', '图形质量', '图形质量', '提高清晰度', 'Improve Clarity', 'toggle'),
-    ('V27', '视频', '图形质量', '图形质量', '实验性锐化', 'Experimental Sharpening', 'toggle'),
-    ('V28', '视频', '图形质量', '图形质量', '泛光质量', 'Bloom', 'toggle'),
-    ('V29', '视频', '图形质量', '图形质量', '失真', 'Distortion', 'toggle'),
-    ('V30', '视频', '图形质量', '图形质量', '投射阴影', 'Cast Shadows', 'toggle'),
-    ('V47', '视频', '数据', '数据', '所选预设', 'Selected Preset', 'choice'),
-    ('V48', '视频', '数据', '数据', '数据信息可见度等级', 'Data Visibility Level', 'choice'),
-    ('V31', '视频', '数据', '数据', '客户端 FPS', 'Client FPS', 'choice'),
-    ('V32', '视频', '数据', '数据', '服务器刷新率', 'Server Tick Rate', 'choice'),
-    ('V33', '视频', '数据', '数据', '总帧时间', 'Total Frame Time', 'choice'),
-    ('V34', '视频', '数据', '数据', 'CPU（游戏）时间', 'CPU Frame Time', 'choice'),
-    ('V35', '视频', '数据', '数据', 'CPU（渲染）时间', 'GPU Frame Time', 'choice'),
-    ('V41', '视频', '数据', '数据', 'CPU（RHI）时间', 'CPU (RHI) Time', 'choice'),
-    ('V42', '视频', '数据', '数据', '闲置时间', 'Idle Time', 'choice'),
-    ('V43', '视频', '数据', '数据', '已用物理内存', 'Used Physical Memory', 'choice'),
-    ('V44', '视频', '数据', '数据', 'CPU等待显卡时间', 'CPU Wait for GPU Time', 'choice'),
-    ('V45', '视频', '数据', '数据', '可用物理内存', 'Available Physical Memory', 'choice'),
-    ('V46', '视频', '数据', '数据', '输入延迟', 'Input Latency', 'choice'),
-    ('V36', '视频', '数据', '数据', '网络往返时间', 'Network RTT', 'choice'),
-    ('V37', '视频', '数据', '数据', '网络往返时间 + 处理延迟', 'Network RTT + Processing Delays', 'choice'),
-    ('V38', '视频', '数据', '数据', '网络往返抖动', 'Network RTT Jitter', 'choice'),
-    ('V39', '视频', '数据', '数据', '丢包', 'Packet Loss', 'choice'),
-    ('V40', '视频', '数据', '数据', '网络往返时间平均值 / 最大值', 'Network RTT Avg / Max', 'choice'),
-    ('V49', '视频', '数据', '游戏数据', '传入丢包', 'Incoming Packet Loss', 'choice'),
-    ('V50', '视频', '数据', '游戏数据', '传出丢包', 'Outgoing Packet Loss', 'choice'),
-    ('V51', '视频', '数据', '游戏数据', '丢包（总共）', 'Packet Loss (Total)', 'choice'),
-    ('V52', '视频', '数据', '游戏数据', '收包速率', 'Packets Received Rate', 'choice'),
-    ('V53', '视频', '数据', '游戏数据', '发包速率', 'Packets Sent Rate', 'choice'),
-    ('V54', '视频', '数据', '游戏数据', '已上传数据', 'Data Uploaded', 'choice'),
-    ('V55', '视频', '数据', '游戏数据', '传出包大小', 'Outgoing Packet Size', 'choice'),
-    ('V56', '视频', '数据', '游戏数据', '射击误差', 'Firing Error', 'choice'),
+    ('V01', '画面', '通用', '通用', '显示模式', 'Display Mode', 'choice'),
+    ('V02', '画面', '通用', '通用', '分辨率', 'Resolution', 'choice'),
+    ('V03', '画面', '通用', '通用', '显示器', 'Monitor', 'choice'),
+    ('V04', '画面', '通用', '通用', '宽高比', 'Aspect Ratio', 'choice'),
+    ('V05', '画面', '通用', '通用', '拉伸模式', 'Aspect Ratio Method', 'choice'),
+    ('V06', '画面', '通用', '通用', '使用电池时限制FPS', 'Limit FPS on Battery', 'toggle'),
+    ('V07', '画面', '通用', '通用', '使用电池时FPS上限', 'Max FPS on Battery', 'slider'),
+    ('V08', '画面', '通用', '通用', '限制菜单FPS', 'Limit FPS in Menus', 'toggle'),
+    ('V09', '画面', '通用', '通用', '菜单FPS上限', 'Max FPS in Menus', 'slider'),
+    ('V10', '画面', '通用', '通用', '后台运行时限制FPS', 'Limit FPS in Background', 'toggle'),
+    ('V11', '画面', '通用', '通用', '后台运行时FPS上限', 'Max FPS in Background', 'slider'),
+    ('V12', '画面', '通用', '通用', '总是限制帧率', 'Limit FPS Always', 'toggle'),
+    ('V13', '画面', '通用', '通用', '始终最高FPS', 'Max FPS Always', 'slider'),
+    ('V14', '画面', '通用', '通用', 'NVIDIA Reflex 低延迟', 'NVIDIA Reflex Low Latency', 'choice'),
+    ('V15', '画面', '通用', '通用', 'AMD Anti-Lag 2', 'AMD Anti-Lag 2', 'toggle'),
+    ('V17', '画面', '图形质量', '图形质量', '多线程渲染', 'Multithreaded Rendering', 'toggle'),
+    ('V18', '画面', '图形质量', '图形质量', '材质质量', 'Material Quality', 'choice'),
+    ('V19', '画面', '图形质量', '图形质量', '纹理质量', 'Texture Quality', 'choice'),
+    ('V20', '画面', '图形质量', '图形质量', '细节质量', 'Detail Quality', 'choice'),
+    ('V21', '画面', '图形质量', '图形质量', '界面质量', 'UI Quality', 'choice'),
+    ('V22', '画面', '图形质量', '图形质量', '渐晕', 'Vignette', 'toggle'),
+    ('V23', '画面', '图形质量', '图形质量', '垂直同步', 'V-Sync', 'toggle'),
+    ('V24', '画面', '图形质量', '图形质量', '抗锯齿', 'Anti-Aliasing', 'choice'),
+    ('V25', '画面', '图形质量', '图形质量', '各向异性过滤', 'Anisotropic Filtering', 'choice'),
+    ('V26', '画面', '图形质量', '图形质量', '提高清晰度', 'Improve Clarity', 'toggle'),
+    ('V27', '画面', '图形质量', '图形质量', '实验性锐化', 'Experimental Sharpening', 'toggle'),
+    ('V28', '画面', '图形质量', '图形质量', '泛光质量', 'Bloom', 'toggle'),
+    ('V29', '画面', '图形质量', '图形质量', '失真', 'Distortion', 'toggle'),
+    ('V30', '画面', '图形质量', '图形质量', '投射阴影', 'Cast Shadows', 'toggle'),
+    ('V47', '画面', '数据', '数据', '所选预设', 'Selected Preset', 'choice'),
+    ('V48', '画面', '数据', '数据', '数据信息可见度等级', 'Data Visibility Level', 'choice'),
+    ('V31', '画面', '数据', '数据', '客户端 FPS', 'Client FPS', 'choice'),
+    ('V32', '画面', '数据', '数据', '服务器刷新率', 'Server Tick Rate', 'choice'),
+    ('V33', '画面', '数据', '数据', '总帧时间', 'Total Frame Time', 'choice'),
+    ('V34', '画面', '数据', '数据', 'CPU（游戏）时间', 'CPU Frame Time', 'choice'),
+    ('V35', '画面', '数据', '数据', 'CPU（渲染）时间', 'GPU Frame Time', 'choice'),
+    ('V41', '画面', '数据', '数据', 'CPU（RHI）时间', 'CPU (RHI) Time', 'choice'),
+    ('V42', '画面', '数据', '数据', '闲置时间', 'Idle Time', 'choice'),
+    ('V43', '画面', '数据', '数据', '已用物理内存', 'Used Physical Memory', 'choice'),
+    ('V44', '画面', '数据', '数据', 'CPU等待显卡时间', 'CPU Wait for GPU Time', 'choice'),
+    ('V45', '画面', '数据', '数据', '可用物理内存', 'Available Physical Memory', 'choice'),
+    ('V46', '画面', '数据', '数据', '输入延迟', 'Input Latency', 'choice'),
+    ('V36', '画面', '数据', '数据', '网络往返时间', 'Network RTT', 'choice'),
+    ('V37', '画面', '数据', '数据', '网络往返时间 + 处理延迟', 'Network RTT + Processing Delays', 'choice'),
+    ('V38', '画面', '数据', '数据', '网络往返抖动', 'Network RTT Jitter', 'choice'),
+    ('V39', '画面', '数据', '数据', '丢包', 'Packet Loss', 'choice'),
+    ('V40', '画面', '数据', '数据', '网络往返时间平均值 / 最大值', 'Network RTT Avg / Max', 'choice'),
+    ('V49', '画面', '数据', '游戏数据', '传入丢包', 'Incoming Packet Loss', 'choice'),
+    ('V50', '画面', '数据', '游戏数据', '传出丢包', 'Outgoing Packet Loss', 'choice'),
+    ('V51', '画面', '数据', '游戏数据', '丢包（总共）', 'Packet Loss (Total)', 'choice'),
+    ('V52', '画面', '数据', '游戏数据', '收包速率', 'Packets Received Rate', 'choice'),
+    ('V53', '画面', '数据', '游戏数据', '发包速率', 'Packets Sent Rate', 'choice'),
+    ('V54', '画面', '数据', '游戏数据', '已上传数据', 'Data Uploaded', 'choice'),
+    ('V55', '画面', '数据', '游戏数据', '传出包大小', 'Outgoing Packet Size', 'choice'),
+    ('V56', '画面', '数据', '游戏数据', '射击误差', 'Firing Error', 'choice'),
     ('A01', '音频', '音效', '音效', '主音量', 'Master Volume', 'slider'),
     ('A02', '音频', '音效', '音效', '音效', 'Sound Effects Volume', 'slider'),
     ('A03', '音频', '音效', '音效', '语音', 'Voice-over Volume', 'slider'),
@@ -330,6 +330,10 @@ BY_CN = {d[4]: d for d in SETTINGS_DEF}
 # 名称别名：识别时把别名也算作该项（旧写法/简称/英文直译差异）。
 # key = 清单中文名，value = 别名列表。
 ALIASES = {
+    # v4.3：主标签“画面”的旧名兜底——goto_tab 找“画面”找不到时再试“视频”，
+    # 兼容可能仍显示“视频”的旧客户端。键是标签名不是项名：_match_words 按
+    # 项名 d[4] 查 ALIASES，没有项叫“画面”，所以不影响项名别名逻辑。
+    "画面": ["视频"],
     "查看": ["检视武器"],
     "使用物品（按住）": ["使用物件", "使用物品"],
     "信号（点击）/信号轮盘（长按）": ["标记", "信号"],
@@ -682,6 +686,7 @@ KEY_VOCAB = set(KEY_EN_TO_CN.values()) | {
     "小键盘0", "小键盘1", "小键盘2", "小键盘3", "小键盘4",
     "小键盘5", "小键盘6", "小键盘7", "小键盘8", "小键盘9",
     "小键盘+", "小键盘-", "小键盘*", "小键盘/", "小键盘.",
+    "减号", "等号", "Num Lock",  # v4.3：VK 表里的减号/等号/Num Lock（KEY_SEND 早有前两个）
     "左 Shift", "右 Shift",
 } | {c for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}
 
@@ -699,6 +704,7 @@ KEY_SEND = {
     "左 Alt": ("key", "altleft"), "右 Alt": ("key", "altright"),
     "Tab": ("key", "tab"), "Enter": ("key", "enter"),
     "Caps Lock": ("key", "capslock"), "Esc": ("key", "esc"),
+    "Num Lock": ("key", "numlock"),  # v4.3：VK 表里的 Num Lock
     "Backspace": ("key", "backspace"),
     "句号": ("key", "."), "逗号": ("key", ","), "分号": ("key", ";"),
     "减号": ("key", "-"), "等号": ("key", "="),

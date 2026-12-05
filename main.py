@@ -965,17 +965,22 @@ class GameDriver:
     def scroll(self, amount, x=None, y=None):
         pyautogui, _, _ = self._import_gui()
         w, h = pyautogui.size()
-        pyautogui.moveTo(x if x is not None else w // 2,
-                         y if y is not None else h // 2)
+        # v4.3：滚轮默认停在设置列表右侧的滚动条轨道上（约 0.965w, 0.5h），
+        # 不再停屏幕中央——中央正好压在设置列表上，滚轮经过滑条行可能改动滑条值，
+        # 既动到游戏设置，又让截图每张不同、到底判定对不上。显式传 x/y 的调用不受影响。
+        pyautogui.moveTo(x if x is not None else _sx(w, 1853),
+                         y if y is not None else _sy(h, 540))
         pyautogui.scroll(amount)
 
-    def scroll_page(self, direction=-1, overlap_rows=5):
+    def scroll_page(self, direction=-1, overlap_rows=3):
         """滚大约一屏：刻度数 = 屏高 ÷ 行高 − 重叠行。
         行高按 1080p 下 ROW_H=34px 随屏高缩放，故一屏的刻度数与分辨率无关
-        （1080/34 ≈ 31 刻度，减 5 行重叠后约 26 刻度/步）。
+        （1080/34 ≈ 31 刻度，减 3 行重叠后约 28 刻度/步）。
         相邻截图重叠 overlap_rows 行（> 1 行高），不漏行；direction -1 往下、+1 往上。
         v4.1：原来每步只 scroll(-5)（约 5 行，不到一屏的四分之一），
-        翻一页要十几步、每步还被 pyautogui PAUSE 拖 0.2 秒，识别翻页极慢。"""
+        翻一页要十几步、每步还被 pyautogui PAUSE 拖 0.2 秒，识别翻页极慢。
+        v4.3：重叠行 5 -> 3（仍大于 1 行高，不漏行；每步约 28 刻度，比原来 26
+        刻度翻得更远，总步数更少）。"""
         pyautogui, _, _ = self._import_gui()
         _, h = pyautogui.size()
         row_h = ROW_H * h / 1080.0
@@ -1008,8 +1013,31 @@ class GameDriver:
 
 def screen_hash(pil_img):
     """64x36 灰度缩略图的 md5：翻页到底判定用（滚后哈希不变 = 已到底）。"""
-    small = pil_img.convert("L").resize((64, 36))
-    return hashlib.md5(small.tobytes()).hexdigest()
+    return hashlib.md5(screen_thumb(pil_img)).hexdigest()
+
+
+def screen_thumb(pil_img):
+    """64x36 灰度缩略图的原始字节：到底判定用（v4.3，容差比对需要字节本身）。"""
+    return pil_img.convert("L").resize((64, 36)).tobytes()
+
+
+def thumbs_similar(a, b, diff_thresh=8, max_frac=0.02):
+    """两张 64x36 灰度缩略图是否近似相同（v4.3，动态背景容差）。
+    精确相等直接判相同；否则逐像素比：绝对差 > diff_thresh
+    的像素占比 < max_frac 即判相同。设置界面背后是动态游戏大厅画面，
+    缩略图里总有像素在变，精确 md5 永远对不上、翻页会跑满 100 屏；
+    动态背景只是小范围低幅变化，真翻页一屏内容几乎全变（占比远超 0.02），
+    不会误判到底。"""
+    if a == b:
+        return True
+    n = len(a)
+    if len(b) != n or n == 0:
+        return False
+    diff = sum(1 for x, y in zip(a, b) if abs(x - y) > diff_thresh)
+    return diff / n < max_frac
+
+
+OCR_CHUNK = 8  # v4.3：recognize_images 分块 OCR 的每批张数（批间检查停止）
 
 
 # ---------------- 识别与应用引擎 ----------------
@@ -1354,7 +1382,7 @@ class AIEngine:
         import numpy as np
         words = self._ocr.ocr_image(np.array(img))
         text = "".join(w["text"] for w in words)
-        tabs = ["通用", "控制", "准星", "视频", "音频", "观战"]
+        tabs = ["通用", "控制", "准星", "画面", "音频", "观战"]
         return sum(1 for t in tabs if t in text)
 
     def open_settings(self):
@@ -1448,73 +1476,102 @@ class AIEngine:
 
     # ---------- 系统翻页：先连拍截图到底，再并行 OCR ----------
     def capture_all_screens(self):
-        """一屏一屏往下翻，每屏截图；滚后画面哈希不变 = 已到底，立即停。
-        每屏等 0.1 秒让内容稳定（v4.2：0.3 -> 0.1，翻页提速）。返回截图列表（不含重复的底屏）。
+        """一屏一屏往下翻，每屏截图；滚后画面无变化 = 已到底，立即停。
+        每屏等 0.05 秒让内容稳定（v4.3：0.1 -> 0.05，翻页再提速）。返回截图列表（不含重复的底屏）。
         v4.1：每步滚一屏（scroll_page，约 26 刻度，留 5 行重叠不漏行）。
         v4.2：步数上限 20 -> 100（v4.1 砍到 20 后真机翻不到底，键位页翻一半就停；
-        100 只作防死循环的安全阀，正常靠哈希到底停）。触顶未到底时记醒目日志。"""
+        100 只作防死循环的安全阀，正常靠哈希到底停）。触顶未到底时记醒目日志。
+        v4.3：到底判定改容差相似度（thumbs_similar）+ 无进展计数——设置界面背后是
+        动态游戏大厅画面，精确 md5 永远对不上，旧判定会跑满 100 屏；连续 3 屏画面
+        无变化即判到底，无变化的屏不追加（不留重复底屏）。"""
         self.driver.scroll_page(+1)
-        time.sleep(0.1)
+        time.sleep(0.05)
         self.driver.scroll_page(+1)
-        time.sleep(0.1)
+        time.sleep(0.05)
         shots = []
-        prev_hash = None
+        prev_thumb = None
+        no_progress = 0
         hit_cap = True
         for i in range(100):
             if self._stop or self._poll_stop_key():
                 break
             img = self.driver.screenshot()
-            h = screen_hash(img)
-            if prev_hash is not None and h == prev_hash:
-                self._log(f"第 {i + 1} 屏与上一屏相同，已翻到底，共 {len(shots)} 屏。")
-                hit_cap = False
-                break
+            thumb = screen_thumb(img)
+            if prev_thumb is not None and thumbs_similar(prev_thumb, thumb):
+                no_progress += 1
+                if no_progress >= 3:
+                    self._log(f"连续 3 屏画面无变化，已翻到底，共 {len(shots)} 屏。")
+                    hit_cap = False
+                    break
+                # 画面无变化：不追加重复底屏，再滚一次（可能只是动画帧/动态背景巧合）
+                self.driver.scroll_page(-1)
+                time.sleep(0.05)
+                continue
+            no_progress = 0
             shots.append(img)
-            prev_hash = h
+            prev_thumb = thumb
             self._status(f"正在翻页：第 {len(shots)} 屏…")
             self.driver.scroll_page(-1)
-            time.sleep(0.1)
+            time.sleep(0.05)
         if hit_cap and not self._stop and len(shots) >= 100:
             self._log("警告：翻页已达上限 100 屏但未检测到底部，可能漏行。")
         return shots
 
     def recognize_images(self, images, want_ids):
-        """批量识别一组截图（并行 OCR + 放大二档补扫）。返回 (found, unmatched)。"""
+        """批量识别一组截图（并行 OCR + 放大二档补扫）。返回 (found, unmatched)。
+        v4.3：分块 OCR，每 8 张一批，批与批之间检查停止——旧版把全部截图一次性
+        交给 ocr_batch（100 张要几分钟），这段时间按 F9/点停止毫无反应。
+        停了就立即返回已识别的部分结果；“全部找齐提前结束”的逻辑保留。"""
         import numpy as np
-        arrays = [np.array(im) for im in images]
-        self.timer.start("OCR")
-        all_words = self._ocr.ocr_batch(arrays)
-        self.timer.stop()
-        self._last_words = list(zip(images, all_words))  # 供 ADS 镜像区复用，不重复 OCR
         found = {}
         unmatched = []
         remaining = list(want_ids)
-        for img, words in zip(images, all_words):
-            words = [w for w in words if w["conf"] >= 0.35]
-            # v4.2 根因修复：_match_words 返回 3 元组 (found, rows, needs_zoom)，
-            # v4.1 这里按 2 个解包，ValueError 被上层吞掉导致在线识别静默死亡
-            # （用户看到的就是“翻到 20 屏就不动了”）。rows/needs_zoom 本函数不用。
-            f, _, _ = self._match_words(img, words, remaining)
-            found.update(f)
-            remaining = [i for i in remaining if i not in found]
-            for row in cluster_rows(words, img.size[1]):
-                line = "".join(w["text"] for w in row)
-                if line.strip() and len(_norm_text(line)) >= 2 and match_name(line) is None:
-                    if not any(k in line for k in ("设置", "关闭", "重置", "应用", "还原")):
-                        unmatched.append(line)
-            if not remaining:
+        self._last_words = []  # 供 ADS 镜像区复用，不重复 OCR；分块累积，只含已 OCR 的图
+        for start in range(0, len(images), OCR_CHUNK):
+            if self._stop or self._poll_stop_key():
                 break
-        # 第二档：放大重跑仍缺的项
-        if remaining:
-            big_arrays = [np.array(enhance_image(im)) for im in images]
-            words2_all = self._ocr.ocr_batch(big_arrays)
-            for img, words2 in zip(images, words2_all):
-                for w in words2:
-                    w["x"] //= 2; w["y"] //= 2; w["w"] //= 2; w["h"] //= 2
-                words2 = [w for w in words2 if w["conf"] >= 0.35]
-                f, _, _ = self._match_words(img, words2, remaining)
+            batch = images[start:start + OCR_CHUNK]
+            arrays = [np.array(im) for im in batch]
+            self.timer.start("OCR")
+            all_words = self._ocr.ocr_batch(arrays)
+            self.timer.stop()
+            self._last_words.extend(zip(batch, all_words))
+            for img, words in zip(batch, all_words):
+                words = [w for w in words if w["conf"] >= 0.35]
+                # v4.2 根因修复：_match_words 返回 3 元组 (found, rows, needs_zoom)，
+                # v4.1 这里按 2 个解包，ValueError 被上层吞掉导致在线识别静默死亡
+                # （用户看到的就是“翻到 20 屏就不动了”）。rows/needs_zoom 本函数不用。
+                f, _, _ = self._match_words(img, words, remaining)
                 found.update(f)
                 remaining = [i for i in remaining if i not in found]
+                for row in cluster_rows(words, img.size[1]):
+                    line = "".join(w["text"] for w in row)
+                    if line.strip() and len(_norm_text(line)) >= 2 and match_name(line) is None:
+                        if not any(k in line for k in ("设置", "关闭", "重置", "应用", "还原")):
+                            unmatched.append(line)
+                if not remaining:
+                    break
+            if not remaining:
+                break
+        # 第二档：放大重跑仍缺的项（同样分块 + 逐批检查停止）
+        if remaining:
+            for start in range(0, len(images), OCR_CHUNK):
+                if self._stop or self._poll_stop_key():
+                    break
+                batch = images[start:start + OCR_CHUNK]
+                big_arrays = [np.array(enhance_image(im)) for im in batch]
+                self.timer.start("OCR-放大")
+                words2_all = self._ocr.ocr_batch(big_arrays)
+                self.timer.stop()
+                for img, words2 in zip(batch, words2_all):
+                    for w in words2:
+                        w["x"] //= 2; w["y"] //= 2; w["w"] //= 2; w["h"] //= 2
+                    words2 = [w for w in words2 if w["conf"] >= 0.35]
+                    f, _, _ = self._match_words(img, words2, remaining)
+                    found.update(f)
+                    remaining = [i for i in remaining if i not in found]
+                    if not remaining:
+                        break
                 if not remaining:
                     break
         return found, unmatched
@@ -1585,7 +1642,7 @@ class AIEngine:
             ("通用", [""]),
             ("控制", CONTROL_SUBTABS),
             ("准星", CROSSHAIR_SUBTABS),  # v4.1：准星 4 个子页分开跑（v4 只跑一遍，读不到主要/开镜/狙击页）
-            ("视频", VIDEO_SUBTABS),
+            ("画面", VIDEO_SUBTABS),
             ("音频", AUDIO_SUBTABS),
             ("观战", SPECTATE_SUBTABS),  # v4.1：观战 通用/控制 分开跑（K59+ 项在控制子页）
         ]
@@ -1633,6 +1690,10 @@ class AIEngine:
                 report["found"] += len(found)
                 report["unmatched"] += unmatched
                 self._log(f"{main_tab}/{sub or '全部'}：{len(shots)} 屏，识别到 {len(found)} 项。")
+                # v4.3：停了就不再做第二遍重扫与下拉枚举，直接出子页循环
+                # （外层循环顶部同样会停；随后关设置并保存已识别的部分结果）。
+                if self._stop or self._poll_stop_key():
+                    break
                 # 完整性对账 + 第二遍
                 missing = [i for i in want if i not in found]
                 if missing:
@@ -2174,23 +2235,37 @@ class AIEngine:
         全页翻完仍有剩余则回顶重扫一遍。"""
         want_ids = [i for i in pending]
         self.driver.scroll_page(+1)
-        time.sleep(0.1)
+        time.sleep(0.05)
         self.driver.scroll_page(+1)
-        time.sleep(0.1)
-        prev_hash = None
+        time.sleep(0.05)
+        prev_thumb = None
+        no_progress = 0
         hit_cap = True
         for _ in range(100):
             if self._stop or self._poll_stop_key() or not pending:
                 break
             img = self.driver.screenshot()
-            h = screen_hash(img)
-            if prev_hash is not None and h == prev_hash:
-                hit_cap = False
-                break
-            prev_hash = h
+            thumb = screen_thumb(img)
+            if prev_thumb is not None and thumbs_similar(prev_thumb, thumb):
+                # v4.3：容差到底判定 + 无进展计数（见 capture_all_screens）。
+                # 画面无变化：跳过本屏 OCR，直接再滚一次。
+                no_progress += 1
+                if no_progress >= 3:
+                    self._log(f"{tab}/{sub or '全部'} 连续 3 屏画面无变化，已翻到底。")
+                    hit_cap = False
+                    break
+                self.driver.scroll_page(-1)
+                time.sleep(0.05)
+                continue
+            no_progress = 0
+            prev_thumb = thumb
             self.timer.start("应用-扫描")
             found, _ = self.read_screen_image(img, [i for i in pending])
             self.timer.stop()
+            # v4.3：OCR 返回后立即再查一次停止（OCR 本身约 1–2 秒，
+            # 只靠循环顶部检查，停止延迟会拖满一批 OCR）。
+            if self._stop or self._poll_stop_key():
+                break
             for item_id, info in found.items():
                 known[item_id.split(":", 1)[-1]] = info["value"]
                 if item_id not in pending:
@@ -2215,28 +2290,40 @@ class AIEngine:
                     del pending[item_id]
             if pending:
                 self.driver.scroll_page(-1)
-                time.sleep(0.1)
+                time.sleep(0.05)
         if hit_cap and not self._stop and pending:
             self._log(f"警告：{tab}/{sub or '全部'} 套用翻页已达上限 100 屏但未到底，可能漏行。")
         # 第二遍：回顶重扫仍未找到的
         if pending:
             self._log(f"{tab}/{sub or '全部'} 第二遍重扫剩余 {len(pending)} 项。")
             self.driver.scroll_page(+1)
-            time.sleep(0.1)
+            time.sleep(0.05)
             self.driver.scroll_page(+1)
-            time.sleep(0.1)
-            prev_hash = None
+            time.sleep(0.05)
+            prev_thumb = None
+            no_progress = 0
             hit_cap = True
             for _ in range(100):
                 if self._stop or self._poll_stop_key() or not pending:
                     break
                 img = self.driver.screenshot()
-                h = screen_hash(img)
-                if prev_hash is not None and h == prev_hash:
-                    hit_cap = False
-                    break
-                prev_hash = h
+                thumb = screen_thumb(img)
+                if prev_thumb is not None and thumbs_similar(prev_thumb, thumb):
+                    # v4.3：容差到底判定 + 无进展计数（见 capture_all_screens）。
+                    no_progress += 1
+                    if no_progress >= 3:
+                        self._log(f"{tab}/{sub or '全部'} 第二遍连续 3 屏画面无变化，已翻到底。")
+                        hit_cap = False
+                        break
+                    self.driver.scroll_page(-1)
+                    time.sleep(0.05)
+                    continue
+                no_progress = 0
+                prev_thumb = thumb
                 found, _ = self.read_screen_image(img, [i for i in pending])
+                # v4.3：OCR 返回后立即再查一次停止。
+                if self._stop or self._poll_stop_key():
+                    break
                 for item_id, info in found.items():
                     known[item_id.split(":", 1)[-1]] = info["value"]
                     if item_id not in pending:
@@ -2256,10 +2343,14 @@ class AIEngine:
                     del pending[item_id]
                 if pending:
                     self.driver.scroll_page(-1)
-                    time.sleep(0.1)
+                    time.sleep(0.05)
             if hit_cap and not self._stop and pending:
                 self._log(f"警告：{tab}/{sub or '全部'} 第二遍翻页已达上限 100 屏但未到底，可能漏行。")
         for item_id in list(pending):
+            if self._stop:
+                # v4.3：停了不算失败——剩余项只是没来得及处理，下次套用再处理，
+                # 不记“翻到底也没找到该行”（否则按一次停止会误报一堆失败）。
+                continue
             report["failed"].append((item_id, "翻到底也没找到该行"))
             del pending[item_id]
 
@@ -2368,9 +2459,28 @@ _KEYSYM_NAMES = {
     "KP_3": "小键盘3", "KP_4": "小键盘4", "KP_5": "小键盘5",
     "KP_6": "小键盘6", "KP_7": "小键盘7", "KP_8": "小键盘8",
     "KP_9": "小键盘9", "KP_Add": "小键盘+", "KP_Subtract": "小键盘-",
-    "KP_Multiply": "小键盘*", "KP_Divide": "小键盘/",
-    "KP_Decimal": "小键盘.",
+    "KP_Multiply": "小键盘*", "KP_Divide": "小键盘/", "KP_Decimal": "小键盘.",
 }
+
+
+# Windows 虚拟键码 -> 键名（v4.3，点按录入的 base 键名优先用 keycode 查表）。
+# keysym 是随键盘布局推导出的字符，真机上与物理按键可能不一致
+# （用户按 V 却拿到 keysym 'a'）；keycode 是物理按键的虚拟键码，与布局无关。
+# 数字 0x30–0x39、字母 0x41–0x5A、F1–F12 0x70–0x7B、小键盘 0x60–0x69 用区间推导，
+# 不逐条列出。名字一律用词表里的中文键名（normalize_key_value 能认）。
+_VK_NAMES = {
+    0x20: "空格",
+    0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x1B: "Esc", 0x2E: "Delete",
+    0x14: "Caps Lock", 0x90: "Num Lock", 0x91: "Scroll Lock", 0x13: "Pause",
+    0x21: "Page Up", 0x22: "Page Down", 0x23: "End", 0x24: "Home",
+    0x2D: "Insert", 0x2C: "Print Screen",
+    0x25: "左箭头", 0x26: "上箭头", 0x27: "右箭头", 0x28: "下箭头",
+    0xBC: "逗号", 0xBE: "句号", 0xBA: "分号", 0xBD: "减号", 0xBB: "等号",
+    0xA0: "左 Shift", 0xA1: "右 Shift",
+    0xA2: "左 Ctrl", 0xA3: "右 Ctrl",
+    0xA4: "左 Alt", 0xA5: "右 Alt",
+}
+_VK_MODS = frozenset((0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5))
 _MOUSE_BUTTON_NAMES = {1: "鼠标左键", 2: "鼠标中键", 3: "鼠标右键",
                        4: "鼠标侧键1", 5: "鼠标侧键2"}
 
@@ -2384,9 +2494,11 @@ class KeyCaptureEntry(ttk.Entry):
     任何键/鼠标都先到本格；组合键靠修饰键 pending + 300ms 定时收尾
     （只按修饰键本身时 300ms 后按单修饰键录入）。
     局限：滚轮只认 Windows 的 <MouseWheel>（Linux 下滚轮是 Button-4/5，
-    会被认成侧键）；组合键里的修饰键只分左右（pending 的按键本身），
-    state 位补的修饰键默认记“左”；词表外的键（PageUp 等）按了没反应，
-    Esc 可取消。"""
+    会被认成侧键）。
+    v4.3：修饰键只取本次真实按下的 pending（不再用 event.state 位补，
+    旧位补会在 grab 下凭空补出没按过的“左 Alt”）；base 键名优先用 Windows
+    虚拟键码 keycode 查表（keysym 随键盘布局变化会错，如 V 变 A），查不到
+    再回退 keysym；每次录入成功记调试日志（keysym/keycode/state -> 合成值）。"""
     def __init__(self, master, on_capture=None, **kw):
         super().__init__(master, **kw)
         self._on_capture = on_capture
@@ -2451,11 +2563,14 @@ class KeyCaptureEntry(ttk.Entry):
         self._mod_timer = None
         if not self._capturing or not self._pending_mods:
             return
-        norm = normalize_key_value("+".join(self._compose_mods(0)))
+        norm = normalize_key_value("+".join(self._compose_mods()))
         self._end_capture(norm if norm is not None else None)
 
-    def _compose_mods(self, state):
-        """state 位 + 已按下的修饰键，拼成修饰前缀；同一修饰键族去重，顺序 Ctrl/Shift/Alt。"""
+    def _compose_mods(self):
+        """只用本次录入里真实按下的修饰键（_pending_mods）拼修饰前缀；
+        同一修饰键族去重，顺序 Ctrl/Shift/Alt。
+        v4.3：去掉 event.state 位补——真机上 grab 下 state 修饰位不可靠，
+        会凭空补出没按过的“左 Alt”（V 录成“左 Alt+A”的 phantom 修饰键来源）。"""
         fams = {"Ctrl": None, "Shift": None, "Alt": None}
         for m in self._pending_mods:
             if m.endswith(" Ctrl"):
@@ -2464,12 +2579,6 @@ class KeyCaptureEntry(ttk.Entry):
                 fams["Shift"] = m
             elif m.endswith(" Alt"):
                 fams["Alt"] = m
-        if state & 0x1 and fams["Shift"] is None:
-            fams["Shift"] = "左 Shift"
-        if state & 0x4 and fams["Ctrl"] is None:
-            fams["Ctrl"] = "左 Ctrl"
-        if state & 0x8 and fams["Alt"] is None:
-            fams["Alt"] = "左 Alt"
         return [fams[k] for k in ("Ctrl", "Shift", "Alt") if fams[k]]
 
     @staticmethod
@@ -2484,10 +2593,39 @@ class KeyCaptureEntry(ttk.Entry):
             return ks
         return None
 
+    @staticmethod
+    def _keycode_to_name(kc):
+        """Windows 虚拟键码 -> 键名（v4.3，base 键名优先用 keycode）。
+        keysym 是随键盘布局推导出的字符，真机上与物理按键可能不一致
+        （用户按 V 却拿到 keysym 'a'）；keycode 是物理按键的虚拟键码，
+        与布局无关。查不到返回 None（调用方回退 keysym）。"""
+        if not kc:
+            return None
+        if kc in _VK_NAMES:
+            return _VK_NAMES[kc]
+        if 0x30 <= kc <= 0x39:
+            return chr(kc)
+        if 0x41 <= kc <= 0x5A:
+            return chr(kc)
+        if 0x70 <= kc <= 0x7B:
+            return "F%d" % (kc - 0x70 + 1)
+        if 0x60 <= kc <= 0x69:
+            return "小键盘%d" % (kc - 0x60)
+        return None
+
+    def _log_capture(self, raw, value):
+        """v4.3：每次录入成功记一条调试日志，含原始事件字段与合成后的值，
+        方便下一轮真机排错（再出现 V 变 A 可直接看原始事件）。"""
+        try:
+            log(f"录入键位：{raw} -> {value!r}")
+        except Exception:
+            pass
+
     def _on_press(self, event):
         if self._capturing:
             name = _MOUSE_BUTTON_NAMES.get(event.num)
             if name is not None:
+                self._log_capture(f"鼠标 button={event.num}", name)
                 self._end_capture(name)
             return "break"
         # 未录入：准备进入录入态（真正进入在 ButtonRelease，
@@ -2506,32 +2644,39 @@ class KeyCaptureEntry(ttk.Entry):
     def _on_wheel(self, event):
         if not self._capturing:
             return None  # 不录入时放行，让画布滚动
-        self._end_capture("滚轮上" if event.delta > 0 else "滚轮下")
+        name = "滚轮上" if event.delta > 0 else "滚轮下"
+        self._log_capture(f"滚轮 delta={event.delta}", name)
+        self._end_capture(name)
         return "break"
 
     def _on_key(self, event):
         if not self._capturing:
             return None  # 未录入态：正常打字
         ks = event.keysym
-        if ks == "Escape":
+        kc = getattr(event, "keycode", 0) or 0
+        if ks == "Escape" or kc == 0x1B:
             self._end_capture(None)
             return "break"
-        if ks == "Delete":
+        if ks == "Delete" or kc == 0x2E:
             self._end_capture("")
             return "break"
-        if ks in _MOD_KEYSYMS:
-            name = _MOD_KEYSYMS[ks]
-            if name not in self._pending_mods:
+        if ks in _MOD_KEYSYMS or kc in _VK_MODS:
+            # 修饰键左右区分：keysym（Shift_L 等）或 VK 0xA0–0xA5，哪个有算哪个
+            name = _MOD_KEYSYMS.get(ks) or _VK_NAMES.get(kc)
+            if name is not None and name not in self._pending_mods:
                 self._pending_mods.append(name)
             if self._mod_timer is None:
                 self._mod_timer = self.after(300, self._finish_modifier_only)
             return "break"
-        base = self._keysym_to_name(ks)
+        # v4.3：base 键名优先用 keycode（物理按键），查不到再回退 keysym
+        # （keysym 随键盘布局变化会错，如 V 变 A）。
+        base = self._keycode_to_name(kc) or self._keysym_to_name(ks)
         if base is None:
             return "break"  # 词表外的键：不录入，继续等（Esc 可取消）
-        mods = self._compose_mods(event.state)
+        mods = self._compose_mods()
         full = "+".join(mods + [base]) if mods else base
         norm = normalize_key_value(full)
+        self._log_capture(f"keysym={ks} keycode={kc} state={getattr(event, 'state', None)}", full)
         self._end_capture(norm if norm is not None else None)
         return "break"
 
@@ -2654,7 +2799,7 @@ class CapsuleButton(tk.Canvas):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Valorant 设置助手 v4.2")
+        self.title("Valorant 设置助手 v4.3")
         self.geometry("960x640")  # v4.2：按钮从 5 个加到 8 个（预设×2 + 停止），900 宽装不下
         self.minsize(900, 600)
         self.configure(bg=BG)
@@ -2778,7 +2923,7 @@ class App(tk.Tk):
         self.tab_ind_wrap.pack_propagate(False)
         self.tab_indicator = tk.Frame(self.tab_ind_wrap, height=2, bg=RED)
         tabs.bind("<Configure>", lambda e: self._position_tab_indicator())
-        # 子标签页（控制 / 视频有；其余为空）
+        # 子标签页（控制 / 画面有；其余为空）
         self.subs_frame = ttk.Frame(self)
         self.subs_frame.pack(fill="x", padx=24, pady=(8, 0))
         self.sub_btns = {}
@@ -2916,7 +3061,7 @@ class App(tk.Tk):
         subs = []
         if self.current_tab == "控制":
             subs = CONTROL_SUBTABS
-        elif self.current_tab == "视频":
+        elif self.current_tab == "画面":
             subs = VIDEO_SUBTABS
         elif self.current_tab == "音频":
             subs = AUDIO_SUBTABS
@@ -2938,8 +3083,8 @@ class App(tk.Tk):
             for d in SETTINGS_DEF:
                 if d[1] == tab and d[2] == sub:
                     out.append((d[3], d[0], d))
-        elif tab in ("视频", "音频", "观战"):
-            subs = (VIDEO_SUBTABS if tab == "视频" else
+        elif tab in ("画面", "音频", "观战"):
+            subs = (VIDEO_SUBTABS if tab == "画面" else
                     AUDIO_SUBTABS if tab == "音频" else SPECTATE_SUBTABS)
             sub = self.current_sub or subs[0]
             for d in SETTINGS_DEF:
@@ -3015,19 +3160,19 @@ class App(tk.Tk):
             self.widgets[item_id] = {"kind": kind, "var": None}
         elif kind == "key":
             # v4.2 双槽位：主 + 副两个录入格（修 7）。值是“主|副”字符串；
-            # 两个格子都用点按录入（修 6），录入完立刻刷新本行状态。
+            # 两个格子都用点按录入（修 6），录入完立刻入库并刷新本行状态（v4.3）。
             parts = str(value).split("|") if value is not None else ["", ""]
             while len(parts) < 2:
                 parts.append("")
             frm = ttk.Frame(self.inner, style="Cell.TFrame")
             frm.grid(row=row, column=1, sticky="w", padx=8, pady=6)
             e = KeyCaptureEntry(frm, width=12,
-                                on_capture=lambda v, iid=item_id: self._refresh_row_status(iid))
+                                on_capture=lambda v, iid=item_id: self._on_key_captured(iid))
             if parts[0]:
                 e.insert(0, parts[0])
             e.pack(side="left", padx=(0, 4))
             e2 = KeyCaptureEntry(frm, width=12,
-                                 on_capture=lambda v, iid=item_id: self._refresh_row_status(iid))
+                                 on_capture=lambda v, iid=item_id: self._on_key_captured(iid))
             if parts[1]:
                 e2.insert(0, parts[1])
             e2.pack(side="left")
@@ -3089,6 +3234,28 @@ class App(tk.Tk):
             return main + "|" + sub if sub else main
         return w["entry"].get().strip()
 
+    def _on_key_captured(self, item_id):
+        """v4.3：录入完成立即入库——读该行双格合成值（主|副，两格都空就是 ""），
+        立刻 mark_edited，再刷新本行状态。旧逻辑只刷新状态列、从不入库，
+        值全靠切页/保存/套用时的 _collect 才收，Del 清空很容易在收集中途丢掉，
+        切页重建后旧值就“复活”了。注：_end_capture 里先设 _capturing=False
+        再插新值、最后才调 on_capture，所以回调里 _widget_value 读到的是新值；
+        录入态的格子 stored_value() 读旧值，收集中途的录入不会被误收。
+        两格都空且存档从未有值时不入库（未知项保持未知，见 _collect 同款规则）。"""
+        w = self.widgets.get(item_id)
+        if not w:
+            return
+        val = self._widget_value(w)
+        if val is None:
+            return
+        if val == "":
+            old_val, _, _ = self.store.get(item_id)
+            if old_val is None:
+                self._refresh_row_status(item_id)
+                return
+        self.store.mark_edited(item_id, val)
+        self._refresh_row_status(item_id)
+
     def _refresh_row_status(self, item_id):
         """按界面值与存档值对比，刷新一行的状态列（不重建整页）。"""
         w = self.widgets.get(item_id)
@@ -3121,8 +3288,11 @@ class App(tk.Tk):
                 continue
             old_val, old_edited, _ = self.store.get(item_id)
             if val == "":
-                if old_val is not None and not old_edited:
-                    # 用户清空了一个已识别值 = 显式解绑/清空，记为已改空值
+                if old_val is not None:
+                    # 用户清空了一个已有值 = 显式解绑/清空，记为已改空值。
+                    # v4.3：去掉 not old_edited 条件——旧条件让 Del 清空一个已改过
+                    # 的值时被悄悄丢弃，切页重建后旧值“复活”。已是空值时重复记一次无害。
+                    # 从未有值的未知项（old_val is None）仍跳过，保持“空白保持未知”。
                     self.store.mark_edited(item_id, "")
                 continue
             if val != old_val:
