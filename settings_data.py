@@ -655,11 +655,16 @@ KEY_EN_TO_CN = {
     "Tab": "Tab", "Enter": "Enter", "Caps Lock": "Caps Lock",
     "Esc": "Esc", "Backspace": "Backspace",
     "Mouse Wheel Up": "滚轮上", "Mouse Wheel Down": "滚轮下",
+    # v4.2 双槽：国服客户端里滚轮显示为中文“鼠标滚轮向上/向下”（实拍 cn-03 跳跃副格），
+    # 不加这两条，副格的滚轮绑定归一失败、识别会丢掉它。
+    "鼠标滚轮向上": "滚轮上", "鼠标滚轮向下": "滚轮下",
     "Mouse 1": "鼠标左键", "Mouse 2": "鼠标右键", "Mouse 3": "鼠标中键",
     "Mouse 4": "鼠标侧键1", "Mouse 5": "鼠标侧键2",
     "Left Mouse Button": "鼠标左键", "Right Mouse Button": "鼠标右键",
     "Middle Mouse Button": "鼠标中键",
     "Period": "句号", "Comma": "逗号", "Semicolon": "分号",
+    # v4.2：国服显示名“撇号”（'，实拍 cn-30 切换小地图），不在词表里那行认不出来。
+    "Apostrophe": "撇号",
     "Left Mouse": "鼠标左键", "Right Mouse": "鼠标右键",
 }
 
@@ -697,6 +702,7 @@ KEY_SEND = {
     "Backspace": ("key", "backspace"),
     "句号": ("key", "."), "逗号": ("key", ","), "分号": ("key", ";"),
     "减号": ("key", "-"), "等号": ("key", "="),
+    "撇号": ("key", "'"),  # v4.2：观战-切换小地图绑的是撇号（'）
     "鼠标左键": ("mouse", "left"), "鼠标右键": ("mouse", "right"),
     "鼠标中键": ("mouse", "middle"),
     "鼠标侧键1": ("mouse", "x1"), "鼠标侧键2": ("mouse", "x2"),

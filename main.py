@@ -1,16 +1,21 @@
 """
-无畏契约 AI 设置助手 v4
+无畏契约 AI 设置助手 v4.2
 ========================
-v3.1 重做版。相对 v3.1 的全部改动见 v4-audit.md；要点：
-  - 设置项 84 -> 298（通用 33、控制 82、准星 45、视频 55、音频 32、观战 51），名称与游戏内逐字核对
-    （v4.1 按用户 40 张国服实拍逐字校对：改名 100+ 处、新增 66 项、删 C23/C34）
+v4.1 基础上的修复包（真机反馈，见 v4-audit.md v4.2 节）。要点：
+  - 识别翻页上限 20 -> 100（v4.1 砍到 20 后翻不到底），等待 0.3 秒 -> 0.1 秒
+  - F9 全局停止（GetAsyncKeyState 轮询，不装钩子）+ 界面“停止 (F9)”按钮
+  - 套用校验误报修复：回读带子读不到时整屏兜底、读到值不符时 0.8 秒后重试一次
+  - 自动开设置：Esc/点“设置”/点主菜单齿轮三路 + 重试，任何界面都能开
+  - 键位点按录入：点格子进入录入态，按一下按键/鼠标即录入（Esc 取消、Delete 清空）
+  - 双槽位：一个键位两格（主|副），识别/界面/套用全链路
+  - 预设文件：保存预设… / 读取预设…（.json）
+  - 界面改版：现代化简约（近黑 + 毛玻璃卡片 + 胶囊按钮，强调色仍为 #FF4655）
   - 默认空白：没有任何默认值；没识别上、没改过的项，应用时一律不碰、不写
   - 三态档案：每项只有 已识别 / 已修改 / 未知 三种状态；未知项在界面显示空白 +“未识别”
   - 特工档案：键位按档案分桶存储，应用时先切档案再套用，绝不跨档案
   - 识别：预处理两档、多轮投票、字典约束匹配、按类型解析值、系统翻页到底（画面哈希判定）
   - 应用：滑条“输入数字优先、拖动兜底、回读校验、重试微调”；下拉点开枚举选项；开关亮度判定选中态
   - 游戏检测：进程在就直接应用；打不开设置界面时报“请打开设置界面”，不再误报“打开游戏”
-  - 界面 1:1 还原游戏内设置：6 标签页、子标签、分区、顺序、配色 #0F1923/#FF4655/#ECE8E1
   - 速度：识别用“先连拍截图、再并行 OCR”，分段计时；硬预算：识别+套用端到端 ≤60 秒；
     快速模式（≤10 项改动、模型预热、不枚举下拉）争取 ≤30 秒（约 26 秒）。
     44 个下拉完整枚举单独跑（2–3 分钟），不计入 60 秒预算
@@ -41,33 +46,37 @@ from settings_data import (  # noqa: E402
 VERSION = 4
 DEFAULT_PROFILE_NAME = "默认"  # 特工档案名：游戏内默认档案（不是设置默认值）
 
-# ---------------- 配色（游戏内设置界面 1:1） ----------------
-BG = "#0F1923"        # 游戏设置底色
-CARD = "#1A242E"      # 行底色
-CARD2 = "#212D39"     # 选中/高亮行
-RED = "#FF4655"       # 品牌红（选中态、强调）
-TEXT = "#ECE8E1"      # 主文字
-MUTED = "#8B9BA8"     # 次要文字
+# ---------------- 配色（v4.2 现代化简约：近黑底 + 毛玻璃卡片 + 胶囊按钮；
+# 强调色仍是游戏品牌红 #FF4655；v4.1 的 #0F1923/#ECE8E1 配色已替换） ----------------
+BG = "#0A0A0C"        # 近黑背景（参考图等待页底色）
+CARD = "#1A1A1E"      # 毛玻璃卡片底（略浅的深色面板）
+CARD2 = "#202028"     # 卡片内高亮/选中行
+BORDER = "#2A2A32"    # 卡片细描边（很细的浅色描边）
+RED = "#FF4655"       # 品牌红（选中态、强调、主按钮）
+TEXT = "#F5F5F7"      # 主文字（白色）
+MUTED = "#9A9AA5"     # 次要文字（灰色）
 GREEN = "#3DDC84"
 WARN = "#FFC857"
-ENTRY_BG = "#111C26"
-BTN_BG = "#2A3742"
+ENTRY_BG = "#121216"  # 输入框底（比卡片再深一档）
+BTN_BG = "#1C1C22"    # 次按钮：深色玻璃底
 # --- 界面改版 token（ui-redesign）：只新增，不改上面 1:1 游戏配色 ---
 # unslop：一条中性色阶 + 一个强调色；金色在 v4 界面里不存在，强调色是游戏品牌红 #FF4655，
 # 按 unslop“保留真实品牌色”规则继续做唯一强调色；语义色只表意（绿=运行中，琥珀=待提交，红=出错）。
-HAIRLINE = "#232E3A"      # 细分隔线：主文字 8% 叠在底色上的近似值，同色阶内
-HOVER = "#3A4A5A"         # 悬停一步：原先散落在三处字面量，收拢为常量
+HAIRLINE = "#23232B"      # 细分隔线
+HOVER = "#2A2A35"         # 悬停一步
 RED_PRESSED = "#C93340"   # 主按钮按下态：比 RED 深一档（按下即时反馈）
-BTN_PRESSED = "#232F3A"   # 次按钮按下态：比 BTN_BG 深一档
-ROW_MIN_H = 36            # 列表行统一最小高度（unslop：同类行同高，默认行 36）
-# 字体系统（CJK：Microsoft YaHei 是系统中文 family，有真实字重；标题 700 在中文里是正常标题字重）
-FONT_TITLE = ("Microsoft YaHei", 18, "bold")
-FONT_SECTION = ("Microsoft YaHei", 11, "bold")
-FONT_TAB = ("Microsoft YaHei", 11)
-FONT_BODY = ("Microsoft YaHei", 10)
-FONT_META = ("Microsoft YaHei", 9)
-FONT_BTN = ("Microsoft YaHei", 10)
-FONT_BTN_PRIMARY = ("Microsoft YaHei", 11, "bold")
+BTN_PRESSED = "#26262E"   # 次按钮按下态：比 BTN_BG 深一档
+BTN_DISABLED = "#3A3A44"  # 胶囊按钮禁用态底
+ROW_MIN_H = 44            # 列表行统一最小高度（v4.2：留白拉大，36 -> 44）
+# 字体系统（v4.2：Segoe UI 优先，Windows 自带；_resolve_ui_font 在无 Segoe UI 的
+# 系统上回退到 Microsoft YaHei / TkDefaultFont；标题加大加粗）
+FONT_TITLE = ("Segoe UI", 20, "bold")
+FONT_SECTION = ("Segoe UI", 12, "bold")
+FONT_TAB = ("Segoe UI", 11)
+FONT_BODY = ("Segoe UI", 10)
+FONT_META = ("Segoe UI", 9)
+FONT_BTN = ("Segoe UI", 10)
+FONT_BTN_PRIMARY = ("Segoe UI", 11, "bold")
 FONT_LOG = ("Consolas", 9)
 
 ROW_H = 34            # 游戏内设置行高（1080p 下约 34px，供滚动量换算）
@@ -495,18 +504,80 @@ NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
 HEX_RE = re.compile(r"#?[0-9A-Fa-f]{6}\b")
 
 
+def _split_dual_key(right_words, img_w):
+    """把名字右侧的词按值格分界切成主/副两格。返回 (主格词列表, 副格词列表)。
+    v4.2 双槽位：游戏里每行键位是并排的两个格子。实测（cn-03/cn-30，1320 宽）：
+    主格值中心约 0.459w、副格值中心约 0.624w，分界取中点 0.54w；
+    0.70w 以外是右侧冲突提示文字（如“CapsLock已分配给…”），不是值，直接丢掉。
+    不按最大间隔切分——值格左缘的重置图标（↻）常被 OCR 成字母（C/Q），
+    图标与真值之间的间隔可能比两格之间的间隔还大，最大间隔法会把图标
+    当成主格、把真值当成副格（实测 K10 步行被错切成 C|左 Ctrl）。"""
+    main, sub = [], []
+    for w in sorted(right_words, key=lambda w: w["x"]):
+        cx = w["x"] + w["w"] / 2
+        if cx < 0.54 * img_w:
+            main.append(w)
+        elif cx < 0.70 * img_w:
+            sub.append(w)
+        # cx >= 0.70w：右侧提示文字，丢掉
+    return main, sub
+
+
+def _parse_key_words(words):
+    """从一格的词里解析出键名。返回规范键名（""=未绑定）或 None（解析不出）。
+    值格左缘的重置图标（↻）常被 OCR 成杂字（C/Q），所以整格拼接失败时
+    从左逐个丢词重试（图标总在值左缘）；再从右逐个丢词；最后逐词从右往左
+    取第一个合法键。组合键（如“左 Ctrl+Q”）整格拼接即合法，优先命中。"""
+    n = len(words)
+    if n == 0:
+        return None
+
+    def _try(ws):
+        if not ws:
+            return None
+        return normalize_key_value(" ".join(w["text"] for w in ws))
+
+    v = _try(words)
+    if v is not None:
+        return v
+    for i in range(1, n):
+        v = _try(words[i:])
+        if v is not None:
+            return v
+    for i in range(n - 1, 0, -1):
+        v = _try(words[:i])
+        if v is not None:
+            return v
+    for w in reversed(words):
+        v = normalize_key_value(w["text"])
+        if v is not None and v != "":
+            return v
+    return None
+
+
 def parse_row_value(item_id, kind, row_words, name_end_x, pil_img=None):
     """解析一行里名字右侧的值。返回 (value, conf, detail)。
-    value=None 表示该行解析失败（不是“未绑定”）；未绑定返回 ("", conf)。"""
+    value=None 表示该行解析失败（不是“未绑定”）；未绑定返回 ("", conf)。
+    v4.2：kind == "key" 时返回双值 "主|副"（副为空则只写主）。"""
     right = [w for w in row_words if w["x"] > name_end_x + 10]
     if kind == "key":
         if not right:
             return "", 0.9, "空值格=未绑定"
-        v = normalize_key_value(right[0]["text"])
+        img_w = pil_img.size[0] if pil_img is not None else 1920
+        main_ws, sub_ws = _split_dual_key(right, img_w)
+        v = _parse_key_words(main_ws)
         if v is None:
-            return None, 0.0, "键位值不在词表: " + right[0]["text"]
-        # 副绑定在更右一格（取第 1 列主绑定）
-        return v, right[0]["conf"], "主绑定"
+            return None, 0.0, "键位值不在词表: " + " ".join(w["text"] for w in main_ws)
+        conf = main_ws[0]["conf"] if main_ws else 0.9
+        if not sub_ws:
+            return v, conf, "主绑定"
+        v2 = _parse_key_words(sub_ws)
+        if v2 is None:
+            # 副格读错不丢主格：副按空处理（只记 detail，不判整行失败）
+            return v, conf, "主绑定（副格无法解析: " + " ".join(w["text"] for w in sub_ws) + "）"
+        if v2 == "":
+            return v, conf, "主绑定"
+        return v + "|" + v2, min(conf, sub_ws[0]["conf"]), "双绑定"
     if kind == "slider":
         if item_id in ("C11", "C44"):
             for w in right:
@@ -966,6 +1037,32 @@ class AIEngine:
     def stop(self):
         self._stop = True
 
+    def _poll_stop_key(self):
+        """轮询 F9 停止键（v4.2）。Windows 用 ctypes GetAsyncKeyState(0x78) 轮询，
+        不装全局键盘钩子（keyboard/pynput 的钩子有 Vanguard 风险），只读按键状态。
+        高位=当前正按下，低位=上次轮询后按过一次（点按一下也不会漏）。
+        Linux 下 ctypes.windll 不存在，走 except 返回 False。按到就设 _stop 并返回 True。"""
+        if self._stop:
+            return True
+        try:
+            import ctypes
+            if ctypes.windll.user32.GetAsyncKeyState(0x78) & 0x8001:
+                self._stop = True
+                self._log("已按 F9 停止。")
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _prime_stop_key(self):
+        """清掉 F9 的“上次轮询后按过”低位，避免开跑瞬间误触上一次的按键残留。
+        在 recognize_all / apply_all 开头调一次（只清位，不设 _stop）。"""
+        try:
+            import ctypes
+            ctypes.windll.user32.GetAsyncKeyState(0x78)
+        except Exception:
+            pass
+
     # ---------- 读一屏（纯函数：给图 + 目标 id 列表，返回识别结果） ----------
     def read_screen_image(self, pil_img, want_ids):
         """返回 (found, unmatched_rows)。
@@ -1035,9 +1132,19 @@ class AIEngine:
                     vx, vy = vw["x"] + vw["w"] // 2, vw["y"] + vw["h"] // 2
                 else:
                     vx, vy = int(name_end_x + _sx(img.size[0], 60)), int(cy)
+                # v4.2 双槽位：放大重读也要补副格中心，否则主流程的 vx2 会被重读覆盖掉。
+                vx2, vy2 = None, vy
+                if BY_ID[item_id][6] == "key":
+                    _, sub_ws = _split_dual_key(right, img.size[0])
+                    if sub_ws:
+                        vx2 = (sub_ws[0]["x"] + sub_ws[-1]["x"] + sub_ws[-1]["w"]) // 2
+                    else:
+                        # 估算值钳制在副格内（<=0.68w），防未绑定行的 vx 偏右时点出面板
+                        vx2 = min(vx + int(img.size[0] * 0.165), int(img.size[0] * 0.68))
                 found[item_id] = {"value": val, "conf": float(conf),
                                   "x": int(name_end_x + _sx(img.size[0], 60)), "y": int(cy),
-                                  "vx": vx, "vy": vy, "detail": detail + "（值区放大重读）"}
+                                  "vx": vx, "vy": vy, "vx2": vx2, "vy2": vy2,
+                                  "detail": detail + "（值区放大重读）"}
         # 位置回退：仍未找到的项，若其在清单顺序里的前后邻居都已找到，
         # 且两邻居纵向之间恰有一行未匹配行、其值能按该项类型解析，则认领该行。
         still_missing = [i for i in want_ids if i not in found]
@@ -1187,9 +1294,20 @@ class AIEngine:
                 vx, vy = vw["x"] + vw["w"] // 2, vw["y"] + vw["h"] // 2
             else:
                 vx, vy = int(name_end_x + _sx(pil_img.size[0], 60)), int(cy)
+            # v4.2 双槽位：副格中心（套用副绑定时点这里）。有副格词就取副格词中心；
+            # 没有（副格为空/未读到）就按实拍格心距 0.165w 估算，vy 与主格同行。
+            # 估算值钳制在副格内（<=0.68w），防未绑定行的 vx 偏右时点出面板。
+            vx2, vy2 = None, vy
+            if d[6] == "key":
+                _, sub_ws = _split_dual_key(right, pil_img.size[0])
+                if sub_ws:
+                    vx2 = (sub_ws[0]["x"] + sub_ws[-1]["x"] + sub_ws[-1]["w"]) // 2
+                else:
+                    vx2 = min(vx + int(pil_img.size[0] * 0.165), int(pil_img.size[0] * 0.68))
             found[item_id] = {"value": val, "conf": float(conf),
                               "x": int(name_end_x + _sx(pil_img.size[0], 60)), "y": int(cy),
-                              "vx": vx, "vy": vy, "detail": detail}
+                              "vx": vx, "vy": vy, "vx2": vx2, "vy2": vy2,
+                              "detail": detail}
             # 估算值、空键位、兜底值都要进放大重读：放大常能读到真数字/真键
             if ("估算" in detail or "兜底" in detail
                     or (d[6] == "key" and val == "")):
@@ -1240,23 +1358,48 @@ class AIEngine:
         return sum(1 for t in tabs if t in text)
 
     def open_settings(self):
-        """打开设置并验证确实打开了。验证失败报“请手动打开设置界面”，绝不报“打开游戏”。"""
-        img = self.driver.screenshot()
-        if self._settings_tabs_visible(img) >= 2:
-            return True
-        self.driver.focus_game()
-        self.driver.press("esc")
-        time.sleep(1.2)
-        img = self.driver.screenshot()
-        if self._settings_tabs_visible(img) >= 2:
-            return True
-        # 主菜单：点“设置”文字
-        if self._click_text_on(img, "设置"):
-            time.sleep(1.0)
+        """打开设置并验证确实打开了。验证失败报“请手动打开设置界面”，绝不报“打开游戏”。
+        v4.2 稳健流程（真机反馈：用户不先开设置就打不开）：Esc 菜单 → 点“设置”文字 →
+        点主菜单右上角齿轮 → 整轮重试一遍；每一步都以“看到 ≥2 个设置标签”为准，
+        不许凭感觉认成功。齿轮点错面板时按 Esc 关掉再试。"""
+        for attempt in range(2):
             img = self.driver.screenshot()
             if self._settings_tabs_visible(img) >= 2:
-                self._log("已打开设置。")
                 return True
+            self.driver.focus_game()
+            self.driver.press("esc")
+            time.sleep(1.5)
+            img = self.driver.screenshot()
+            if self._settings_tabs_visible(img) >= 2:
+                return True
+            # 对局中 Esc 菜单：点“设置”文字。菜单动画慢时再等一次重找。
+            if self._click_text_on(img, "设置"):
+                time.sleep(1.2)
+                img = self.driver.screenshot()
+                if self._settings_tabs_visible(img) >= 2:
+                    self._log("已打开设置。")
+                    return True
+            else:
+                time.sleep(0.8)
+                img = self.driver.screenshot()
+                if self._click_text_on(img, "设置"):
+                    time.sleep(1.2)
+                    img = self.driver.screenshot()
+                    if self._settings_tabs_visible(img) >= 2:
+                        self._log("已打开设置。")
+                        return True
+            # 主菜单：设置是右上角齿轮图标、没有“设置”文字，OCR 找不到。
+            # 按相对坐标点齿轮（约 0.965w、0.05h）；点错面板时 Esc 关掉。
+            w, h = img.size
+            self.driver.click(int(w * 0.965), int(h * 0.05))
+            time.sleep(1.2)
+            img = self.driver.screenshot()
+            if self._settings_tabs_visible(img) >= 2:
+                self._log("已打开设置（主菜单齿轮）。")
+                return True
+            self.driver.press("esc")
+            time.sleep(0.5)
+            self._log(f"打开设置第 {attempt + 1} 轮未成功，重试。")
         raise SettingsOpenError(
             "未能打开设置界面。请手动打开（主菜单右上角齿轮 / 对局中按 Esc → 设置），然后点重试。")
 
@@ -1306,28 +1449,33 @@ class AIEngine:
     # ---------- 系统翻页：先连拍截图到底，再并行 OCR ----------
     def capture_all_screens(self):
         """一屏一屏往下翻，每屏截图；滚后画面哈希不变 = 已到底，立即停。
-        每屏等 0.3 秒让内容稳定。返回截图列表（不含重复的底屏）。
-        v4.1：每步滚一屏（scroll_page，约 26 刻度，留 5 行重叠不漏行），
-        步数上限 60 -> 20（一屏约 31 行，20 步可覆盖 600+ 行，远超单页长度）。"""
+        每屏等 0.1 秒让内容稳定（v4.2：0.3 -> 0.1，翻页提速）。返回截图列表（不含重复的底屏）。
+        v4.1：每步滚一屏（scroll_page，约 26 刻度，留 5 行重叠不漏行）。
+        v4.2：步数上限 20 -> 100（v4.1 砍到 20 后真机翻不到底，键位页翻一半就停；
+        100 只作防死循环的安全阀，正常靠哈希到底停）。触顶未到底时记醒目日志。"""
         self.driver.scroll_page(+1)
-        time.sleep(0.3)
+        time.sleep(0.1)
         self.driver.scroll_page(+1)
-        time.sleep(0.3)
+        time.sleep(0.1)
         shots = []
         prev_hash = None
-        for i in range(20):
-            if self._stop:
+        hit_cap = True
+        for i in range(100):
+            if self._stop or self._poll_stop_key():
                 break
             img = self.driver.screenshot()
             h = screen_hash(img)
             if prev_hash is not None and h == prev_hash:
                 self._log(f"第 {i + 1} 屏与上一屏相同，已翻到底，共 {len(shots)} 屏。")
+                hit_cap = False
                 break
             shots.append(img)
             prev_hash = h
             self._status(f"正在翻页：第 {len(shots)} 屏…")
             self.driver.scroll_page(-1)
-            time.sleep(0.3)
+            time.sleep(0.1)
+        if hit_cap and not self._stop and len(shots) >= 100:
+            self._log("警告：翻页已达上限 100 屏但未检测到底部，可能漏行。")
         return shots
 
     def recognize_images(self, images, want_ids):
@@ -1343,7 +1491,10 @@ class AIEngine:
         remaining = list(want_ids)
         for img, words in zip(images, all_words):
             words = [w for w in words if w["conf"] >= 0.35]
-            f, _ = self._match_words(img, words, remaining)
+            # v4.2 根因修复：_match_words 返回 3 元组 (found, rows, needs_zoom)，
+            # v4.1 这里按 2 个解包，ValueError 被上层吞掉导致在线识别静默死亡
+            # （用户看到的就是“翻到 20 屏就不动了”）。rows/needs_zoom 本函数不用。
+            f, _, _ = self._match_words(img, words, remaining)
             found.update(f)
             remaining = [i for i in remaining if i not in found]
             for row in cluster_rows(words, img.size[1]):
@@ -1361,7 +1512,7 @@ class AIEngine:
                 for w in words2:
                     w["x"] //= 2; w["y"] //= 2; w["w"] //= 2; w["h"] //= 2
                 words2 = [w for w in words2 if w["conf"] >= 0.35]
-                f, _ = self._match_words(img, words2, remaining)
+                f, _, _ = self._match_words(img, words2, remaining)
                 found.update(f)
                 remaining = [i for i in remaining if i not in found]
                 if not remaining:
@@ -1418,6 +1569,11 @@ class AIEngine:
         """返回报告 dict。完整模式（full_dropdowns=True）下还会点开每个下拉枚举选项。"""
         self.timer = Timer()
         self.timer.start("识别总计")
+        # v4.2：新一轮开始前清掉上一轮的停止标志（F9 停过一次后，下次识别要能正常跑），
+        # 并清掉 F9 按键残留位，避免开跑瞬间误触。
+        self._stop = False
+        self._prime_stop_key()
+        self._log("开始识别当前设置。按 F9 或点 停止 可随时中断。")
         self.ensure_game_running(ask_launch)
         self.open_settings()
         # 先读当前特工档案
@@ -1439,10 +1595,10 @@ class AIEngine:
         report = {"profile": profile_name, "found": 0, "missing": [],
                   "blocked": [], "unmatched": [], "dropdown_options": {}}
         for main_tab, subs in plan:
-            if self._stop:
+            if self._stop or self._poll_stop_key():
                 break
             for sub in subs:
-                if self._stop:
+                if self._stop or self._poll_stop_key():
                     break
                 self._status(f"正在识别：{main_tab} {sub}")
                 self._log(f"--- 识别 {main_tab} / {sub or '全部'} ---")
@@ -1633,7 +1789,15 @@ class AIEngine:
         if cur is None:
             return False
         if kind == "key":
-            return normalize_key_value(str(cur)) == normalize_key_value(str(want))
+            # v4.2 双槽位：按“主|副”逐槽比较；单个值 = 只有主槽；空槽 = 未绑定。
+            # 两槽都一致才算一致。normalize_key_value("") 返回 ""（未绑定是合法状态）。
+            def _slots(v):
+                parts = str(v).split("|") if "|" in str(v) else [str(v)]
+                parts = [normalize_key_value(p) if p != "" else "" for p in parts]
+                while len(parts) < 2:
+                    parts.append("")
+                return parts[:2]
+            return _slots(cur) == _slots(want)
         if kind == "slider":
             try:
                 rng = SLIDER_RANGES.get(item_id)
@@ -1645,9 +1809,14 @@ class AIEngine:
             return str(cur).strip().upper() == str(want).strip().upper()
         return _norm_text(str(cur)) == _norm_text(str(want))
 
-    def _reread_row(self, item_id, y_hint):
-        """重读某一行当前值：裁 y 附近 ±1 行高的带子 OCR（小图，快）。带宽随分辨率缩放。"""
-        try:
+    def _reread_row(self, item_id, y_hint, want=None, kind=None):
+        """重读某一行当前值：裁 y 附近 ±1 行高的带子 OCR（小图，快）。带宽随分辨率缩放。
+        v4.2 校验误报修复：
+        (a) 带子匹配不到时，改用整屏 read_screen_image(img, [item_id]) 再读一次（小图 OCR
+            脆弱、或界面还没刷新完时兜底）；
+        (b) want/kind 给出时，第一次读到的值与 want 不符（或读不到），等 0.8 秒再读一次
+            （只重试一次），返回最终值。失败详情仍由 _apply_one 原样上报。"""
+        def _read_once():
             img = self.driver.screenshot()
             w, h = img.size
             y0 = max(0, int(y_hint) - _sy(h, 34))
@@ -1657,12 +1826,29 @@ class AIEngine:
             words = [x for x in self._ocr.ocr_image(np.array(crop)) if x["conf"] >= 0.35]
             for x in words:
                 x["y"] += y0
-            f, _ = self._match_words(img, words, [item_id])
+            # v4.2 根因修复：同上，_match_words 返回 3 元组；v4.1 按 2 个解包，
+            # ValueError 被 except 吞掉、_reread_row 永远返回 (None, None)，
+            # 所以套用校验永远失败（用户报的“0 成功 4 失败，游戏里其实都改好了”）。
+            f, _, _ = self._match_words(img, words, [item_id])
             if item_id in f:
                 return f[item_id]["value"], f[item_id]
+            # 兜底：整屏重读（小带子 OCR 读不到/读错时）
+            f2, _ = self.read_screen_image(img, [item_id])
+            if item_id in f2:
+                return f2[item_id]["value"], f2[item_id]
             return None, None
+        try:
+            value, info = _read_once()
         except Exception:
             return None, None
+        if want is not None and kind is not None:
+            if value is None or not self._same_value(kind, value, want, item_id):
+                time.sleep(0.8)
+                try:
+                    value, info = _read_once()
+                except Exception:
+                    return None, None
+        return value, info
 
     def _set_slider(self, item_id, want, info):
         """滑条三法：1) 点数字直接输入；2) 视觉定位滑轨拖动手柄；3) 按误差微调拖动。
@@ -1707,7 +1893,7 @@ class AIEngine:
                     tx = hx + dx
                 self.driver.drag(hx, info["vy"], max(tl, min(tr, tx)), info["vy"], duration=0.4)
                 time.sleep(0.5)
-            got, _ = self._reread_row(item_id, info["vy"])
+            got, _ = self._reread_row(item_id, info["vy"], want=want, kind="slider")
             if got is not None:
                 try:
                     if abs(float(str(got).replace(",", "")) - target) <= eps:
@@ -1718,16 +1904,26 @@ class AIEngine:
         return False, got if 'got' in dir() else None
 
     def _set_key(self, item_id, want, info):
-        self.driver.click(info["vx"], info["vy"])
-        time.sleep(0.4)
-        want_n = normalize_key_value(str(want))
-        if want_n is None:
-            return False, None
-        if want_n == "":
-            # 解绑：点开格子后按 Delete（游戏内解绑键；若无反应则按 Esc 取消）
-            self.driver.press("delete")
+        """点值格 -> 按键/鼠标 -> 读回校验。失败返回 (False, 原因)。
+        v4.2 双槽位：want 是“主|副”；主格 vx,vy 设主，副格 vx2,vy2 设副。
+        某槽目标为空时：该槽当前已绑就点开按 Delete 解绑，已空就跳过（绝不碰它）。
+        副格中心缺失时按实拍格心距 0.165w 估算（识别时已补，见 _match_words）。
+        回读传 want/kind="key"，读不到/读不符时 0.8 秒后重试一次（修 4）。"""
+        def _bind_slot(x, y, slot_want, cur_slot):
+            """设一个槽。返回 (ok, 原因)。"""
+            if slot_want == "":
+                if cur_slot in ("", None):
+                    return True, ""
+                self.driver.click(x, y)
+                time.sleep(0.4)
+                self.driver.press("delete")
+                time.sleep(0.4)
+                return True, ""
+            want_n = normalize_key_value(str(slot_want))
+            if want_n is None:
+                return False, f"不支持的按键：{slot_want}"
+            self.driver.click(x, y)
             time.sleep(0.4)
-        else:
             parts = want_n.split("+")
             if len(parts) == 1:
                 self._send_single_key(parts[0])
@@ -1746,7 +1942,26 @@ class AIEngine:
                 if keys:
                     self.driver.hotkey(*keys)
             time.sleep(0.4)
-        got, _ = self._reread_row(item_id, info["vy"])
+            return True, ""
+
+        w_parts = str(want).split("|") if "|" in str(want) else [str(want)]
+        while len(w_parts) < 2:
+            w_parts.append("")
+        cur = str(info.get("value", ""))
+        c_parts = cur.split("|") if "|" in cur else [cur]
+        while len(c_parts) < 2:
+            c_parts.append("")
+        vx, vy = info["vx"], info["vy"]
+        img_w = self.driver.size()[0]
+        vx2 = info.get("vx2") or min(vx + int(img_w * 0.165), int(img_w * 0.68))
+        vy2 = info.get("vy2", vy)
+        ok, why = _bind_slot(vx, vy, w_parts[0], c_parts[0])
+        if not ok:
+            return False, why
+        ok, why = _bind_slot(vx2, vy2, w_parts[1], c_parts[1])
+        if not ok:
+            return False, "副格：" + why
+        got, _ = self._reread_row(item_id, vy, want=want, kind="key")
         return (got is not None and self._same_value("key", got, want, item_id)), got
 
     def _send_single_key(self, key_name):
@@ -1774,7 +1989,7 @@ class AIEngine:
                 if w["text"] == want:
                     self.driver.click(w["x"] + w["w"] // 2, info["vy"])
                     time.sleep(0.5)
-                    got, _ = self._reread_row(item_id, info["vy"])
+                    got, _ = self._reread_row(item_id, info["vy"], want=want, kind="toggle")
                     return (got == want), got
             return False, None
         except Exception as e:
@@ -1802,7 +2017,7 @@ class AIEngine:
                     self.driver.click(target["x"] + target["w"] // 2,
                                       target["y"] + target["h"] // 2)
                     time.sleep(0.5)
-                    got, _ = self._reread_row(item_id, info["vy"])
+                    got, _ = self._reread_row(item_id, info["vy"], want=want, kind="choice")
                     if got is not None and self._same_value("choice", got, want, item_id):
                         return True, got
                     # 点了目标侧但回读不对：可能是形态判断错了，继续走下拉流程再试
@@ -1823,7 +2038,7 @@ class AIEngine:
             self.driver.click(target["x"] + target["w"] // 2,
                               target["y"] + target["h"] // 2)
             time.sleep(0.5)
-            got, _ = self._reread_row(item_id, info["vy"])
+            got, _ = self._reread_row(item_id, info["vy"], want=want, kind="choice")
             return (got is not None and self._same_value("choice", got, want, item_id)), got
         except Exception as e:
             self._log(f"改下拉 [{item_id}] 出错：{e}")
@@ -1852,7 +2067,7 @@ class AIEngine:
             self.driver.type_text(str(want))
             self.driver.press("enter")
             time.sleep(0.5)
-            got, _ = self._reread_row(item_id, info["vy"])
+            got, _ = self._reread_row(item_id, info["vy"], want=want, kind="hex")
             return (got is not None and self._same_value("slider", got, want, item_id)), got
         except Exception as e:
             self._log(f"改颜色 [{item_id}] 出错：{e}")
@@ -1894,6 +2109,10 @@ class AIEngine:
         返回报告 dict。"""
         self.timer = Timer()
         self.timer.start("套用总计")
+        # v4.2：同 recognize_all，清停止标志 + 清 F9 残留位。
+        self._stop = False
+        self._prime_stop_key()
+        self._log("开始套用到游戏。按 F9 或点 停止 可随时中断。")
         self.ensure_game_running(ask_launch)
         self.open_settings()
         profiles = [p for p in self.store.profile_names() if self.store.items(p)]
@@ -1902,7 +2121,7 @@ class AIEngine:
             self._log("没有已识别的设置可套用（档案全是空白）。先点“识别当前设置”。")
             return report
         for profile_name in profiles:
-            if self._stop:
+            if self._stop or self._poll_stop_key():
                 break
             self._status(f"正在套用档案：{profile_name}")
             if not self.select_agent_profile(profile_name):
@@ -1929,7 +2148,7 @@ class AIEngine:
                 by_tab.setdefault(key, []).append((item_id, it["value"]))
             for (tab, sub), lst in sorted(by_tab.items(),
                                           key=lambda kv: TAB_ORDER.index(kv[0][0])):
-                if self._stop:
+                if self._stop or self._poll_stop_key():
                     break
                 lst.sort(key=lambda t: GATE_ORDER.index(t[0].split(":", 1)[-1])
                          if t[0].split(":", 1)[-1] in GATE_ORDER else 99)
@@ -1955,16 +2174,18 @@ class AIEngine:
         全页翻完仍有剩余则回顶重扫一遍。"""
         want_ids = [i for i in pending]
         self.driver.scroll_page(+1)
-        time.sleep(0.3)
+        time.sleep(0.1)
         self.driver.scroll_page(+1)
-        time.sleep(0.3)
+        time.sleep(0.1)
         prev_hash = None
-        for _ in range(20):
-            if self._stop or not pending:
+        hit_cap = True
+        for _ in range(100):
+            if self._stop or self._poll_stop_key() or not pending:
                 break
             img = self.driver.screenshot()
             h = screen_hash(img)
             if prev_hash is not None and h == prev_hash:
+                hit_cap = False
                 break
             prev_hash = h
             self.timer.start("应用-扫描")
@@ -1994,21 +2215,25 @@ class AIEngine:
                     del pending[item_id]
             if pending:
                 self.driver.scroll_page(-1)
-                time.sleep(0.3)
+                time.sleep(0.1)
+        if hit_cap and not self._stop and pending:
+            self._log(f"警告：{tab}/{sub or '全部'} 套用翻页已达上限 100 屏但未到底，可能漏行。")
         # 第二遍：回顶重扫仍未找到的
         if pending:
             self._log(f"{tab}/{sub or '全部'} 第二遍重扫剩余 {len(pending)} 项。")
             self.driver.scroll_page(+1)
-            time.sleep(0.3)
+            time.sleep(0.1)
             self.driver.scroll_page(+1)
-            time.sleep(0.3)
+            time.sleep(0.1)
             prev_hash = None
-            for _ in range(20):
-                if self._stop or not pending:
+            hit_cap = True
+            for _ in range(100):
+                if self._stop or self._poll_stop_key() or not pending:
                     break
                 img = self.driver.screenshot()
                 h = screen_hash(img)
                 if prev_hash is not None and h == prev_hash:
+                    hit_cap = False
                     break
                 prev_hash = h
                 found, _ = self.read_screen_image(img, [i for i in pending])
@@ -2031,7 +2256,9 @@ class AIEngine:
                     del pending[item_id]
                 if pending:
                     self.driver.scroll_page(-1)
-                    time.sleep(0.3)
+                    time.sleep(0.1)
+            if hit_cap and not self._stop and pending:
+                self._log(f"警告：{tab}/{sub or '全部'} 第二遍翻页已达上限 100 屏但未到底，可能漏行。")
         for item_id in list(pending):
             report["failed"].append((item_id, "翻到底也没找到该行"))
             del pending[item_id]
@@ -2120,31 +2347,362 @@ def selftest_on_images(image_paths, truth=None):
 
 # ---------------- 界面（游戏内设置 1:1：标签页/分区/顺序/配色） ----------------
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
+import tkinter.font as tkfont
+
+
+# ---------------- 点按录入键位格 / 胶囊按钮（v4.2） ----------------
+_MOD_KEYSYMS = {"Shift_L": "左 Shift", "Shift_R": "右 Shift",
+                "Control_L": "左 Ctrl", "Control_R": "右 Ctrl",
+                "Alt_L": "左 Alt", "Alt_R": "右 Alt"}
+_KEYSYM_NAMES = {
+    "space": "空格", "Return": "Enter", "BackSpace": "Backspace",
+    "Tab": "Tab", "Caps_Lock": "Caps Lock",
+    "Up": "上箭头", "Down": "下箭头", "Left": "左箭头", "Right": "右箭头",
+    "Prior": "Page Up", "Next": "Page Down", "Print": "Print Screen",
+    "Scroll_Lock": "Scroll Lock", "Pause": "Pause",
+    "Insert": "Insert", "Home": "Home", "End": "End",
+    "comma": "逗号", "period": "句号", "semicolon": "分号",
+    "minus": "减号", "equal": "等号",
+    "KP_0": "小键盘0", "KP_1": "小键盘1", "KP_2": "小键盘2",
+    "KP_3": "小键盘3", "KP_4": "小键盘4", "KP_5": "小键盘5",
+    "KP_6": "小键盘6", "KP_7": "小键盘7", "KP_8": "小键盘8",
+    "KP_9": "小键盘9", "KP_Add": "小键盘+", "KP_Subtract": "小键盘-",
+    "KP_Multiply": "小键盘*", "KP_Divide": "小键盘/",
+    "KP_Decimal": "小键盘.",
+}
+_MOUSE_BUTTON_NAMES = {1: "鼠标左键", 2: "鼠标中键", 3: "鼠标右键",
+                       4: "鼠标侧键1", 5: "鼠标侧键2"}
+
+
+class KeyCaptureEntry(ttk.Entry):
+    """点按录入键位格（v4.2 修 6）：点一下格子进入录入态（显示“按下按键…”），
+    随后按下的第一个按键或鼠标点击即被录入为键位，像游戏里改键一样。
+    点格子那一下本身不被录入（ButtonRelease 后才开始监听）。
+    Esc 取消（恢复旧值），Delete 清空（解绑）。录入完成/清空时调 on_capture(value)。
+    实现：录入态 grab_set() 模态抓取（只在本窗口内有效，不装全局钩子），
+    任何键/鼠标都先到本格；组合键靠修饰键 pending + 300ms 定时收尾
+    （只按修饰键本身时 300ms 后按单修饰键录入）。
+    局限：滚轮只认 Windows 的 <MouseWheel>（Linux 下滚轮是 Button-4/5，
+    会被认成侧键）；组合键里的修饰键只分左右（pending 的按键本身），
+    state 位补的修饰键默认记“左”；词表外的键（PageUp 等）按了没反应，
+    Esc 可取消。"""
+    def __init__(self, master, on_capture=None, **kw):
+        super().__init__(master, **kw)
+        self._on_capture = on_capture
+        self._capturing = False
+        self._arming = False
+        self._old_value = ""
+        self._pending_mods = []   # 已按下的修饰键名（左 Ctrl 等）
+        self._mod_timer = None
+        self.bind("<Button-1>", self._on_press, add="+")
+        self.bind("<Button-2>", self._on_press, add="+")
+        self.bind("<Button-3>", self._on_press, add="+")
+        self.bind("<Button-4>", self._on_press, add="+")
+        self.bind("<Button-5>", self._on_press, add="+")
+        self.bind("<ButtonRelease>", self._on_release, add="+")
+        self.bind("<MouseWheel>", self._on_wheel, add="+")
+        self.bind("<Key>", self._on_key, add="+")
+        self.bind("<FocusOut>", self._on_focus_out, add="+")
+
+    def stored_value(self):
+        """_collect/_widget_value 读值时用：录入态返回旧值，
+        不把“按下按键…”当成键位存进去。"""
+        return self._old_value if self._capturing else self.get()
+
+    def _start_capture(self):
+        self._capturing = True
+        self._pending_mods = []
+        self._old_value = self.get()
+        self.delete(0, "end")
+        self.insert(0, "按下按键…")
+        try:
+            self.focus_set()
+            self.grab_set()
+        except Exception:
+            pass
+
+    def _end_capture(self, value):
+        """value=None 取消（恢复旧值，不回调）；value="" 清空（解绑，回调）。"""
+        self._cancel_mod_timer()
+        self._capturing = False
+        self._pending_mods = []
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        self.delete(0, "end")
+        if value is None:
+            self.insert(0, self._old_value)
+        else:
+            self.insert(0, value)
+            if self._on_capture is not None:
+                self._on_capture(value)
+
+    def _cancel_mod_timer(self):
+        if self._mod_timer is not None:
+            try:
+                self.after_cancel(self._mod_timer)
+            except Exception:
+                pass
+            self._mod_timer = None
+
+    def _finish_modifier_only(self):
+        self._mod_timer = None
+        if not self._capturing or not self._pending_mods:
+            return
+        norm = normalize_key_value("+".join(self._compose_mods(0)))
+        self._end_capture(norm if norm is not None else None)
+
+    def _compose_mods(self, state):
+        """state 位 + 已按下的修饰键，拼成修饰前缀；同一修饰键族去重，顺序 Ctrl/Shift/Alt。"""
+        fams = {"Ctrl": None, "Shift": None, "Alt": None}
+        for m in self._pending_mods:
+            if m.endswith(" Ctrl"):
+                fams["Ctrl"] = m
+            elif m.endswith(" Shift"):
+                fams["Shift"] = m
+            elif m.endswith(" Alt"):
+                fams["Alt"] = m
+        if state & 0x1 and fams["Shift"] is None:
+            fams["Shift"] = "左 Shift"
+        if state & 0x4 and fams["Ctrl"] is None:
+            fams["Ctrl"] = "左 Ctrl"
+        if state & 0x8 and fams["Alt"] is None:
+            fams["Alt"] = "左 Alt"
+        return [fams[k] for k in ("Ctrl", "Shift", "Alt") if fams[k]]
+
+    @staticmethod
+    def _keysym_to_name(ks):
+        if ks in _KEYSYM_NAMES:
+            return _KEYSYM_NAMES[ks]
+        if len(ks) == 1 and ks.isalnum():
+            return ks.upper()
+        if ks.startswith("F") and ks[1:].isdigit() and 1 <= int(ks[1:]) <= 12:
+            return ks
+        if ks in KEY_EN_TO_CN or ks in KEY_VOCAB:
+            return ks
+        return None
+
+    def _on_press(self, event):
+        if self._capturing:
+            name = _MOUSE_BUTTON_NAMES.get(event.num)
+            if name is not None:
+                self._end_capture(name)
+            return "break"
+        # 未录入：准备进入录入态（真正进入在 ButtonRelease，
+        # 这样点格子那一下本身不会被录入）
+        self._arming = True
+        return None
+
+    def _on_release(self, event):
+        if self._capturing:
+            return None
+        if self._arming:
+            self._arming = False
+            self._start_capture()
+        return None
+
+    def _on_wheel(self, event):
+        if not self._capturing:
+            return None  # 不录入时放行，让画布滚动
+        self._end_capture("滚轮上" if event.delta > 0 else "滚轮下")
+        return "break"
+
+    def _on_key(self, event):
+        if not self._capturing:
+            return None  # 未录入态：正常打字
+        ks = event.keysym
+        if ks == "Escape":
+            self._end_capture(None)
+            return "break"
+        if ks == "Delete":
+            self._end_capture("")
+            return "break"
+        if ks in _MOD_KEYSYMS:
+            name = _MOD_KEYSYMS[ks]
+            if name not in self._pending_mods:
+                self._pending_mods.append(name)
+            if self._mod_timer is None:
+                self._mod_timer = self.after(300, self._finish_modifier_only)
+            return "break"
+        base = self._keysym_to_name(ks)
+        if base is None:
+            return "break"  # 词表外的键：不录入，继续等（Esc 可取消）
+        mods = self._compose_mods(event.state)
+        full = "+".join(mods + [base]) if mods else base
+        norm = normalize_key_value(full)
+        self._end_capture(norm if norm is not None else None)
+        return "break"
+
+    def _on_focus_out(self, event):
+        if self._capturing:
+            # 保险：焦点丢了（切到别的窗口）就取消录入，恢复旧值，避免 grab 卡住
+            self._end_capture(None)
+
+
+class CapsuleButton(tk.Canvas):
+    """胶囊按钮（v4.2 修 9）：ttk.Button 是方角，Canvas 自绘圆角胶囊。
+    状态 normal/hover/pressed/disabled；configure(state=...) 与 _set_busy 兼容。
+    高 36px，宽按文字自适应（最少 96px）。"""
+    def __init__(self, master, text, command=None, bg=BTN_BG, fg=TEXT,
+                 border=BORDER, hover=HOVER, pressed=BTN_PRESSED,
+                 font=FONT_BTN, height=36, min_width=88, **kw):
+        self._text = text
+        self._command = command
+        self._bg = bg
+        self._fg = fg
+        self._border = border
+        self._hover_bg = hover
+        self._pressed_bg = pressed
+        self._font = font
+        self._height = height
+        self._state = "normal"
+        self._hovering = False
+        self._pressing = False
+        f = tkfont.Font(font=font)
+        w = max(min_width, f.measure(text) + 24)
+        super().__init__(master, width=w, height=height,
+                         bg=BG, highlightthickness=0, bd=0, **kw)
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+        self._draw()
+
+    @staticmethod
+    def _capsule_points(x0, y0, x1, y1, r):
+        import math
+        pts = []
+        for cx, cy, a0 in ((x1 - r, y0 + r, -90), (x1 - r, y1 - r, 0),
+                           (x0 + r, y1 - r, 90), (x0 + r, y0 + r, 180)):
+            for i in range(7):
+                a = math.radians(a0 + i * 15)
+                pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+        return pts
+
+    def _draw(self):
+        self.delete("all")
+        w = int(self["width"])
+        h = int(self["height"])
+        if self._state == "disabled":
+            fill, fg = BTN_DISABLED, MUTED
+        elif self._pressing:
+            fill, fg = self._pressed_bg, self._fg
+        elif self._hovering:
+            fill, fg = self._hover_bg, self._fg
+        else:
+            fill, fg = self._bg, self._fg
+        pts = self._capsule_points(1, 1, w - 1, h - 1, h // 2)
+        self.create_polygon(pts, fill=fill, outline=self._border,
+                            smooth=True, width=1)
+        self.create_text(w // 2, h // 2 + 1, text=self._text, fill=fg,
+                         font=self._font)
+
+    def _on_enter(self, event):
+        if self._state == "disabled":
+            return
+        self._hovering = True
+        if event.state & 0x100:  # 按住左键滑回按钮上：重新进入按下态
+            self._pressing = True
+        self._draw()
+
+    def _on_leave(self, event):
+        self._hovering = False
+        self._pressing = False
+        self._draw()
+
+    def _on_press(self, event):
+        if self._state == "disabled":
+            return
+        self._pressing = True
+        self._draw()
+
+    def _on_release(self, event):
+        was_pressing = self._pressing
+        self._pressing = False
+        self._draw()
+        if self._state != "disabled" and was_pressing and self._command:
+            self._command()
+
+    def set_state(self, state):
+        self._state = "disabled" if state == "disabled" else "normal"
+        if self._state == "disabled":
+            self._hovering = False
+            self._pressing = False
+        self._draw()
+
+    def configure(self, cnf=None, **kw):
+        if "state" in kw:
+            self.set_state(kw.pop("state"))
+        if "command" in kw:
+            self._command = kw.pop("command")
+        if "text" in kw:
+            self._text = kw.pop("text")
+            self._draw()
+        if kw or cnf:
+            super().configure(cnf, **kw)
+
+    config = configure
+
+    def cget(self, key):
+        if key == "state":
+            return self._state
+        return super().cget(key)
 
 
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Valorant 设置助手 v4")
-        self.geometry("900x640")
-        self.minsize(840, 600)
+        self.title("Valorant 设置助手 v4.2")
+        self.geometry("960x640")  # v4.2：按钮从 5 个加到 8 个（预设×2 + 停止），900 宽装不下
+        self.minsize(900, 600)
         self.configure(bg=BG)
+        self._resolve_fonts()  # v4.2：Segoe UI 优先，无则回退（要在 _build 之前）
         self.store = ProfileStore()
         self.engine = AIEngine(self.store, self._on_log, self._on_status)
         self.current_tab = "控制"
         self.current_sub = ""
         self.widgets = {}   # item_id -> {"kind", "var"/"entry", "status_lbl"}
         self._busy = False  # 识别/套用/自测进行中：按钮禁用 + 状态轮询不覆盖操作状态
-        self.action_btns = []  # 5 个操作按钮（忙时禁用，防重复点）
+        self.action_btns = []  # 操作按钮（忙时禁用，防重复点；停止按钮不在里面）
         self._build()
         self._refresh_game_status()
+
+    def _resolve_fonts(self):
+        """v4.2：字体用 Segoe UI（Windows 自带），无 Segoe UI 时回退到
+        Microsoft YaHei / TkDefaultFont。tk 已初始化后按实际可用 family 解析，
+        改写 FONT_* 全局元组（_build 之前调用）。"""
+        global FONT_TITLE, FONT_SECTION, FONT_TAB, FONT_BODY, FONT_META
+        global FONT_BTN, FONT_BTN_PRIMARY
+        try:
+            fams = set(tkfont.families())
+        except Exception:
+            return
+        if "Segoe UI" in fams:
+            fam = "Segoe UI"
+        elif "Microsoft YaHei" in fams:
+            fam = "Microsoft YaHei"
+        else:
+            fam = "TkDefaultFont"
+        FONT_TITLE = (fam, 20, "bold")
+        FONT_SECTION = (fam, 12, "bold")
+        FONT_TAB = (fam, 11)
+        FONT_BODY = (fam, 10)
+        FONT_META = (fam, 9)
+        FONT_BTN = (fam, 10)
+        FONT_BTN_PRIMARY = (fam, 11, "bold")
 
     def _style(self):
         st = ttk.Style(self)
         st.theme_use("clam")
         st.configure("TFrame", background=BG)
-        st.configure("Card.TFrame", background=CARD)
+        # v4.2 毛玻璃卡片：略浅的深色底 + 很细的浅色描边（大圆角 tkinter 做不到，
+        # 见 _build 注释；卡片用细边框 + 色块模拟玻璃感）
+        st.configure("Card.TFrame", background=CARD, borderwidth=1,
+                     relief="solid", bordercolor=BORDER)
+        # 双槽位键位格的容器：卡片底、无边框（不与外层卡片描边叠加）
+        st.configure("Cell.TFrame", background=CARD)
         st.configure("TLabel", background=BG, foreground=TEXT, font=FONT_BODY)
         st.configure("Title.TLabel", font=FONT_TITLE)
         st.configure("Muted.TLabel", foreground=MUTED, font=FONT_META)
@@ -2194,7 +2752,7 @@ class App(tk.Tk):
         self._style()
         top = ttk.Frame(self)
         top.pack(fill="x", padx=24, pady=12)
-        ttk.Label(top, text="Valorant 设置助手 v4", style="Title.TLabel").pack(side="left")
+        ttk.Label(top, text="Valorant 设置助手 v4.2", style="Title.TLabel").pack(side="left")
         self.profile_lbl = ttk.Label(top, text="档案：默认", foreground=MUTED)
         self.profile_lbl.pack(side="left", padx=(16, 0))
         self.status_lbl = ttk.Label(top, text="● 检测游戏中…", foreground=MUTED)
@@ -2226,20 +2784,35 @@ class App(tk.Tk):
         self.sub_btns = {}
         # 操作按钮：只有一个主按钮（套用到游戏，最终提交）；识别只是读取，
         # 不应与提交动作抢红色（unslop：一屏一个主动作，其余安静）
+        # v4.2：全部胶囊化（CapsuleButton 自绘圆角）；主按钮红底白字，
+        # 次按钮深色玻璃底 + 细描边 + 白字；停止按钮同次要样式，
+        # 但不进 action_btns（忙时不禁用，正好在需要时能点）
         btns = ttk.Frame(self)
         btns.pack(fill="x", padx=24, pady=16)
         self.action_btns = []
         actions = [
-            ("识别当前设置", "Dark.TButton", self._recognize),
-            ("完整识别（枚举下拉）", "Dark.TButton", lambda: self._recognize(full=True)),
-            ("套用到游戏", "Red.TButton", self._apply),
-            ("保存", "Dark.TButton", self._save),
-            ("识别自测", "Dark.TButton", self._selftest),
+            ("识别当前设置", False, self._recognize),
+            ("完整识别（枚举下拉）", False, lambda: self._recognize(full=True)),
+            ("套用到游戏", True, self._apply),
+            ("保存", False, self._save),
+            ("保存预设…", False, self._save_preset),
+            ("读取预设…", False, self._load_preset),
+            ("识别自测", False, self._selftest),
         ]
-        for i, (text, style, cmd) in enumerate(actions):
-            b = ttk.Button(btns, text=text, style=style, command=cmd)
-            b.pack(side="left", padx=(0, 8) if i < len(actions) - 1 else (0, 0))
+        for i, (text, primary, cmd) in enumerate(actions):
+            if primary:
+                b = CapsuleButton(btns, text=text, command=cmd, bg=RED,
+                                  fg="#FFFFFF", border=RED, hover="#E03A48",
+                                  pressed=RED_PRESSED, font=FONT_BTN_PRIMARY)
+            else:
+                b = CapsuleButton(btns, text=text, command=cmd)
+            b.pack(side="left", padx=(0, 6) if i < len(actions) - 1 else (0, 0))
             self.action_btns.append(b)
+        # 停止按钮：修 3（F9 的界面入口）。不进 action_btns，否则识别进行中
+        # 它会被 _set_busy 禁用，正好在需要时点不了。
+        self.stop_btn = CapsuleButton(btns, text="停止 (F9)",
+                                      command=self._stop_engine)
+        self.stop_btn.pack(side="left", padx=(6, 0))
         # 编辑区（卡片 + 可滚动 Canvas；Bug 5 修复：self.canvas + _sync_scroll + 钳制）
         main = ttk.Frame(self)
         main.pack(fill="both", expand=True, padx=24)
@@ -2440,6 +3013,27 @@ class App(tk.Tk):
             ttk.Label(self.inner, text="（游戏内操作，不参与识别）", style="Unknown.TLabel").grid(
                 row=row, column=1, sticky="w", padx=8, pady=4)
             self.widgets[item_id] = {"kind": kind, "var": None}
+        elif kind == "key":
+            # v4.2 双槽位：主 + 副两个录入格（修 7）。值是“主|副”字符串；
+            # 两个格子都用点按录入（修 6），录入完立刻刷新本行状态。
+            parts = str(value).split("|") if value is not None else ["", ""]
+            while len(parts) < 2:
+                parts.append("")
+            frm = ttk.Frame(self.inner, style="Cell.TFrame")
+            frm.grid(row=row, column=1, sticky="w", padx=8, pady=6)
+            e = KeyCaptureEntry(frm, width=12,
+                                on_capture=lambda v, iid=item_id: self._refresh_row_status(iid))
+            if parts[0]:
+                e.insert(0, parts[0])
+            e.pack(side="left", padx=(0, 4))
+            e2 = KeyCaptureEntry(frm, width=12,
+                                 on_capture=lambda v, iid=item_id: self._refresh_row_status(iid))
+            if parts[1]:
+                e2.insert(0, parts[1])
+            e2.pack(side="left")
+            for ee in (e, e2):
+                ee.bind("<FocusOut>", lambda ev, iid=item_id: self._refresh_row_status(iid))
+            self.widgets[item_id] = {"kind": kind, "entry": e, "entry2": e2}
         else:
             e = ttk.Entry(self.inner, width=22)
             if value is not None:
@@ -2484,6 +3078,15 @@ class App(tk.Tk):
             return None
         if kind in ("toggle", "choice"):
             return w["var"].get().strip()
+        if kind == "key":
+            # v4.2 双槽位：主|副；副为空只写主；两格都空返回 ""（未绑定）。
+            # 录入态的格子读旧值（不把“按下按键…”当成键位）。
+            e, e2 = w["entry"], w.get("entry2")
+            main = e.stored_value().strip() if hasattr(e, "stored_value") else e.get().strip()
+            sub = ""
+            if e2 is not None:
+                sub = e2.stored_value().strip() if hasattr(e2, "stored_value") else e2.get().strip()
+            return main + "|" + sub if sub else main
         return w["entry"].get().strip()
 
     def _refresh_row_status(self, item_id):
@@ -2504,7 +3107,8 @@ class App(tk.Tk):
             lbl.configure(text="", style="Unknown.TLabel")
 
     def _collect(self):
-        """把界面值收回 store：只有用户改过的值才标 edited；空白保持未知。"""
+        """把界面值收回 store：只有用户改过的值才标 edited；空白保持未知。
+        键位行读双值（主|副），经 _widget_value 拼好。"""
         for item_id, w in self.widgets.items():
             # v4.1 硬规则：永不应用项（V01 显示模式）不收编辑值，识别到的值只读显示。
             if item_id.split(":", 1)[-1] in NEVER_APPLY_IDS:
@@ -2512,12 +3116,9 @@ class App(tk.Tk):
             kind = w["kind"]
             if kind in ("action", "mirror"):
                 continue
-            if kind == "toggle":
-                val = w["var"].get().strip()
-            elif kind == "choice":
-                val = w["var"].get().strip()
-            else:
-                val = w["entry"].get().strip()
+            val = self._widget_value(w)
+            if val is None:
+                continue
             old_val, old_edited, _ = self.store.get(item_id)
             if val == "":
                 if old_val is not None and not old_edited:
@@ -2558,8 +3159,9 @@ class App(tk.Tk):
         self.after(0, _set)
 
     def _set_busy(self, busy):
-        """操作进行中：禁用 5 个操作按钮（防重复点开两个识别线程），
-        并让状态轮询不再覆盖“正在识别/套用…”的操作状态。"""
+        """操作进行中：禁用操作按钮（防重复点开两个识别线程），
+        并让状态轮询不再覆盖“正在识别/套用…”的操作状态。
+        停止按钮不在 action_btns 里，忙时仍可点。"""
         self._busy = busy
         state = "disabled" if busy else "normal"
         for b in self.action_btns:
@@ -2588,6 +3190,58 @@ class App(tk.Tk):
         self._collect()
         self.store.save()
         messagebox.showinfo("已保存", "方案已保存（只有已识别/已改过的项会被保存）。")
+
+    def _stop_engine(self):
+        """停止按钮（修 3）：与 F9 同效，调 engine.stop() 并更新状态。
+        按钮不在 action_btns 里，识别/套用进行中仍可点。"""
+        self.engine.stop()
+        self._on_status("已停止（F9 / 停止按钮）")
+
+    def _save_preset(self):
+        """保存预设…（修 8）：把当前 store 内容按现有 JSON 格式原样写到
+        用户选的 .json 文件。只写预设文件，不动 我的设置.json。"""
+        self._collect()
+        fn = filedialog.asksaveasfilename(
+            title="保存预设",
+            defaultextension=".json",
+            initialfile=time.strftime("预设-%Y%m%d-%H%M.json"),
+            filetypes=[("JSON 预设", "*.json"), ("全部文件", "*.*")])
+        if not fn:
+            return
+        try:
+            with open(fn, "w", encoding="utf-8") as f:
+                json.dump(self.store.data, f, ensure_ascii=False, indent=2)
+            messagebox.showinfo("已保存", f"预设已保存到：\n{fn}")
+        except Exception as e:
+            messagebox.showerror("保存失败", f"写预设文件失败：{e}")
+
+    def _load_preset(self):
+        """读取预设…（修 8）：选 .json，先按 store.load() 的同一标准校验结构
+        （version == VERSION 且含 agent_profiles），再确认框问用户，
+        确认后载入内存并 _render_tab() 刷新。只换内存里的方案，
+        不自动写 我的设置.json（要点“保存”才会落盘）。"""
+        fn = filedialog.askopenfilename(
+            title="读取预设",
+            filetypes=[("JSON 预设", "*.json"), ("全部文件", "*.*")])
+        if not fn:
+            return
+        try:
+            with open(fn, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception as e:
+            messagebox.showerror("读取失败", f"预设文件不是合法 JSON：{e}")
+            return
+        if not (isinstance(data, dict) and data.get("version") == VERSION
+                and isinstance(data.get("agent_profiles"), dict)):
+            messagebox.showerror("读取失败",
+                                 "这不是本软件的预设文件（须含 version 与 agent_profiles）。")
+            return
+        if not messagebox.askyesno("确认读取",
+                                   "将替换当前方案（未保存的改动会丢失）。\n确定读取这个预设吗？"):
+            return
+        self.store.data = data
+        self._render_tab()
+        messagebox.showinfo("已读取", f"已读取预设：\n{fn}")
 
     def _ask_launch(self):
         return messagebox.askyesno("游戏未运行", "没检测到无畏契约进程。\n要现在启动游戏吗？")
