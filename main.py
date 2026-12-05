@@ -2,7 +2,8 @@
 无畏契约 AI 设置助手 v4
 ========================
 v3.1 重做版。相对 v3.1 的全部改动见 v4-audit.md；要点：
-  - 设置项 84 -> 236（通用 32、控制 69、准星 46、视频 40、音频 29、观战 20），名称与游戏内逐字核对
+  - 设置项 84 -> 298（通用 33、控制 82、准星 45、视频 55、音频 32、观战 51），名称与游戏内逐字核对
+    （v4.1 按用户 40 张国服实拍逐字校对：改名 100+ 处、新增 66 项、删 C23/C34）
   - 默认空白：没有任何默认值；没识别上、没改过的项，应用时一律不碰、不写
   - 三态档案：每项只有 已识别 / 已修改 / 未知 三种状态；未知项在界面显示空白 +“未识别”
   - 特工档案：键位按档案分桶存储，应用时先切档案再套用，绝不跨档案
@@ -10,13 +11,16 @@ v3.1 重做版。相对 v3.1 的全部改动见 v4-audit.md；要点：
   - 应用：滑条“输入数字优先、拖动兜底、回读校验、重试微调”；下拉点开枚举选项；开关亮度判定选中态
   - 游戏检测：进程在就直接应用；打不开设置界面时报“请打开设置界面”，不再误报“打开游戏”
   - 界面 1:1 还原游戏内设置：6 标签页、子标签、分区、顺序、配色 #0F1923/#FF4655/#ECE8E1
-  - 速度：识别用“先连拍截图、再并行 OCR”，分段计时；端到端目标 ≤30 秒（识别全页 + 套用 ≤10 项改动口径）
+  - 速度：识别用“先连拍截图、再并行 OCR”，分段计时；硬预算：识别+套用端到端 ≤60 秒；
+    快速模式（≤10 项改动、模型预热、不枚举下拉）争取 ≤30 秒（约 26 秒）。
+    44 个下拉完整枚举单独跑（2–3 分钟），不计入 60 秒预算
   - 不读游戏内存、不改游戏文件，只模拟鼠标键盘，和人手动改设置完全一样
 """
 import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -28,8 +32,10 @@ LOG_FILE = os.path.join(APP_DIR, "运行日志.txt")
 sys.path.insert(0, APP_DIR)
 from settings_data import (  # noqa: E402
     SETTINGS_DEF, BY_ID, BY_CN, TAB_ORDER, CONTROL_SUBTABS, VIDEO_SUBTABS, AUDIO_SUBTABS,
+    SPECTATE_SUBTABS, CROSSHAIR_SUBTABS,
     ALIASES, OCR_CONFUSIONS, OPTIONS, OPTIONS_EN, CONTROL_FORM, SLIDER_RANGES, KEY_EN_TO_CN,
     KEY_SEND, DEPENDENCIES, GATE_ORDER, KEY_VOCAB, KEY_EN_TO_CN_NOSPACE,
+    NEVER_APPLY_IDS, NEVER_APPLY_REASON,
 )
 
 VERSION = 4
@@ -46,10 +52,46 @@ GREEN = "#3DDC84"
 WARN = "#FFC857"
 ENTRY_BG = "#111C26"
 BTN_BG = "#2A3742"
+# --- 界面改版 token（ui-redesign）：只新增，不改上面 1:1 游戏配色 ---
+# unslop：一条中性色阶 + 一个强调色；金色在 v4 界面里不存在，强调色是游戏品牌红 #FF4655，
+# 按 unslop“保留真实品牌色”规则继续做唯一强调色；语义色只表意（绿=运行中，琥珀=待提交，红=出错）。
+HAIRLINE = "#232E3A"      # 细分隔线：主文字 8% 叠在底色上的近似值，同色阶内
+HOVER = "#3A4A5A"         # 悬停一步：原先散落在三处字面量，收拢为常量
+RED_PRESSED = "#C93340"   # 主按钮按下态：比 RED 深一档（按下即时反馈）
+BTN_PRESSED = "#232F3A"   # 次按钮按下态：比 BTN_BG 深一档
+ROW_MIN_H = 36            # 列表行统一最小高度（unslop：同类行同高，默认行 36）
+# 字体系统（CJK：Microsoft YaHei 是系统中文 family，有真实字重；标题 700 在中文里是正常标题字重）
+FONT_TITLE = ("Microsoft YaHei", 18, "bold")
+FONT_SECTION = ("Microsoft YaHei", 11, "bold")
+FONT_TAB = ("Microsoft YaHei", 11)
+FONT_BODY = ("Microsoft YaHei", 10)
+FONT_META = ("Microsoft YaHei", 9)
+FONT_BTN = ("Microsoft YaHei", 10)
+FONT_BTN_PRIMARY = ("Microsoft YaHei", 11, "bold")
+FONT_LOG = ("Consolas", 9)
+
 ROW_H = 34            # 游戏内设置行高（1080p 下约 34px，供滚动量换算）
 
-# 可识别项：除 4 个 action 入口与 1 个 mirror 集合外，共 229 项；
-# 其中 2 个无文字链条开关（C23/C34）用位置回退法单列考核，99% 验收分母为 227 项（最多错 2 项）。
+# Windows 子进程不弹控制台：exe 是 --windowed 打包、自身无控制台；tasklist / 游戏启动
+# 若不用 CREATE_NO_WINDOW，每次起子进程都会闪出一个黑框（状态轮询每 5 秒一次，
+# 等于一直闪）。Linux 下 subprocess 没有该常量，getattr 取 0（creationflags 在
+# POSIX 上被忽略，无影响）。v4.1 修复：黑框每 5 秒弹一次（见 v4-audit.md）。
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _sy(img_h, px1080):
+    """把 1080p 下的纵向像素常数按图片高度缩放（分辨率自适应，v4.1）。
+    行高随屏高线性缩放：1080p 下 34px 的行在 1440p 下约 45px、4K 下约 68px；
+    直接写死 34px 会在高分辨率下裁不到整行。返回至少 1。"""
+    return max(1, int(round(px1080 * img_h / 1080.0)))
+
+
+def _sx(img_w, px1920):
+    """把 1920 宽下的横向像素常数按图片宽度缩放（分辨率自适应，v4.1）。"""
+    return max(1, int(round(px1920 * img_w / 1920.0)))
+
+# 可识别项：除 5 个 action 入口（C02/C03/C04/A23/G33）与 1 个 mirror 集合（C41）外，共 292 项；
+# 99% 验收分母为 292 项（最多错 2 项）。v4.1：C23/C34 已删除（链条图标不存在）。
 RECOGNIZABLE_IDS = [d[0] for d in SETTINGS_DEF if d[6] not in ("action", "mirror")]
 ACTION_IDS = [d[0] for d in SETTINGS_DEF if d[6] == "action"]
 
@@ -416,9 +458,9 @@ def _toggle_side_by_band(pil_img, row_y, x0, x1):
     import numpy as np
     arr = np.asarray(pil_img.convert("L"))
     y = int(min(max(row_y, 0), arr.shape[0] - 1))
-    y0, y1 = max(0, y - 10), min(arr.shape[0], y + 11)
+    y0, y1 = max(0, y - _sy(arr.shape[0], 10)), min(arr.shape[0], y + _sy(arr.shape[0], 11))
     x0 = max(0, int(x0)); x1 = min(arr.shape[1], int(x1))
-    if y1 <= y0 or x1 - x0 < 100:
+    if y1 <= y0 or x1 - x0 < _sx(arr.shape[1], 100):
         return None
     band = arr[y0:y1, x0:x1]
     col_med = np.median(band, axis=0)
@@ -439,7 +481,7 @@ def _toggle_side_by_band(pil_img, row_y, x0, x1):
     if not runs:
         return None
     a, b = max(runs, key=lambda r: r[1] - r[0])
-    if b - a < 100:
+    if b - a < _sx(arr.shape[1], 100):
         return None
     mid = (a + b) // 2
     lb = float(np.median(smooth[a:mid + 1])) if mid > a else 0.0
@@ -502,7 +544,7 @@ def parse_row_value(item_id, kind, row_words, name_end_x, pil_img=None):
         if pil_img is not None:
             row_y = sum(w["y"] + w["h"] // 2 for w in row_words) / len(row_words)
             geo = find_slider_geometry(pil_img, row_y, name_end_x + 10,
-                                       pil_img.size[0] - 20)
+                                       pil_img.size[0] - _sx(pil_img.size[0], 20))
             rng = SLIDER_RANGES.get(item_id)
             if geo is not None and rng is not None:
                 tl, tr, hx = geo
@@ -520,7 +562,7 @@ def parse_row_value(item_id, kind, row_words, name_end_x, pil_img=None):
         texts = [(w["text"], w) for w in right if w["text"].lower() in _TOGGLE_MAP]
         if pil_img is not None:
             row_y = int(sum(w["y"] + w["h"] // 2 for w in row_words) / len(row_words))
-            side = _toggle_side_by_band(pil_img, row_y, name_end_x + 10, pil_img.size[0] - 10)
+            side = _toggle_side_by_band(pil_img, row_y, name_end_x + 10, pil_img.size[0] - _sx(pil_img.size[0], 10))
             if side is not None:
                 return ("开" if side[0] == "left" else "关"), 0.85, "整段亮度判定选中态"
         if pil_img is not None and len(texts) >= 1:
@@ -530,8 +572,8 @@ def parse_row_value(item_id, kind, row_words, name_end_x, pil_img=None):
             for label, w in texts:
                 cx = min(max(w["x"] + w["w"] // 2, 0), arr.shape[1] - 1)
                 cy = min(max(w["y"] + w["h"] // 2, 0), arr.shape[0] - 1)
-                y0, y1 = max(0, cy - 10), min(arr.shape[0], cy + 11)
-                x0, x1 = max(0, w["x"] - 4), min(arr.shape[1], w["x"] + w["w"] + 5)
+                y0, y1 = max(0, cy - _sy(arr.shape[0], 10)), min(arr.shape[0], cy + _sy(arr.shape[0], 11))
+                x0, x1 = max(0, w["x"] - _sx(arr.shape[1], 4)), min(arr.shape[1], w["x"] + w["w"] + _sx(arr.shape[1], 5))
                 bright = float(np.median(arr[y0:y1, x0:x1])) if y1 > y0 and x1 > x0 else 0.0
                 scored.append((bright, _TOGGLE_MAP[label.lower()], w["conf"]))
             scored.sort(reverse=True)
@@ -548,9 +590,9 @@ def parse_row_value(item_id, kind, row_words, name_end_x, pil_img=None):
             arr = np.asarray(pil_img.convert("L"))
             row_y = int(sum(w["y"] + w["h"] // 2 for w in row_words) / len(row_words))
             vx0 = name_end_x + 10
-            vx1 = pil_img.size[0] - 10
+            vx1 = pil_img.size[0] - _sx(pil_img.size[0], 10)
             mid = (vx0 + vx1) // 2
-            y0, y1 = max(0, row_y - 10), min(arr.shape[0], row_y + 11)
+            y0, y1 = max(0, row_y - _sy(arr.shape[0], 10)), min(arr.shape[0], row_y + _sy(arr.shape[0], 11))
             lb = float(np.median(arr[y0:y1, vx0:mid])) if mid > vx0 else 0.0
             rb = float(np.median(arr[y0:y1, mid:vx1])) if vx1 > mid else 0.0
             if abs(lb - rb) > 8:
@@ -561,12 +603,13 @@ def parse_row_value(item_id, kind, row_words, name_end_x, pil_img=None):
             import numpy as np
             rgb = np.asarray(pil_img.convert("RGB")).astype(int)
             row_y = int(sum(w["y"] + w["h"] // 2 for w in row_words) / len(row_words))
-            y0, y1 = max(0, row_y - 12), min(rgb.shape[0], row_y + 13)
-            x0, x1 = name_end_x + 10, pil_img.size[0] - 10
+            y0, y1 = max(0, row_y - _sy(rgb.shape[0], 12)), min(rgb.shape[0], row_y + _sy(rgb.shape[0], 13))
+            x0, x1 = name_end_x + 10, pil_img.size[0] - _sx(pil_img.size[0], 10)
             band = rgb[y0:y1, x0:x1]
             orange = (band[:, :, 0] > 170) & (band[:, :, 1] > 70) & (band[:, :, 1] < 210) & (band[:, :, 2] < 120)
-            for sx in range(0, orange.shape[1], 40):
-                if int(orange[:, sx:sx + 40].sum()) >= 8:
+            _step = _sx(orange.shape[1], 40)
+            for sx in range(0, orange.shape[1], _step):
+                if int(orange[:, sx:sx + _step].sum()) >= 8:
                     return "开", 0.65, "菱形复选框橙色对勾"
             return "关", 0.6, "菱形复选框无对勾"
         return None, 0.0, "开关行未读到 开/关"
@@ -577,7 +620,7 @@ def parse_row_value(item_id, kind, row_words, name_end_x, pil_img=None):
         # 必须用亮度判定，不能默认取左边的词。首选整段亮度法，退回词框中位数法。
         if pil_img is not None and len(right) >= 2:
             row_y = int(sum(w["y"] + w["h"] // 2 for w in row_words) / len(row_words))
-            side = _toggle_side_by_band(pil_img, row_y, name_end_x + 10, pil_img.size[0] - 10)
+            side = _toggle_side_by_band(pil_img, row_y, name_end_x + 10, pil_img.size[0] - _sx(pil_img.size[0], 10))
             if side is not None:
                 v = right[0]["text"] if side[0] == "left" else right[1]["text"]
                 opts = OPTIONS.get(item_id)
@@ -593,8 +636,8 @@ def parse_row_value(item_id, kind, row_words, name_end_x, pil_img=None):
             for w in right:
                 cx = min(max(w["x"] + w["w"] // 2, 0), arr.shape[1] - 1)
                 cy = min(max(w["y"] + w["h"] // 2, 0), arr.shape[0] - 1)
-                y0, y1 = max(0, cy - 10), min(arr.shape[0], cy + 11)
-                x0, x1 = max(0, w["x"] - 4), min(arr.shape[1], w["x"] + w["w"] + 5)
+                y0, y1 = max(0, cy - _sy(arr.shape[0], 10)), min(arr.shape[0], cy + _sy(arr.shape[0], 11))
+                x0, x1 = max(0, w["x"] - _sx(arr.shape[1], 4)), min(arr.shape[1], w["x"] + w["w"] + _sx(arr.shape[1], 5))
                 bright = float(np.median(arr[y0:y1, x0:x1])) if y1 > y0 and x1 > x0 else 0.0
                 scored.append((bright, w))
             scored.sort(key=lambda t: t[0], reverse=True)
@@ -657,7 +700,7 @@ def find_slider_geometry(pil_img, row_y, x0, x1):
     arr = np.asarray(pil_img.convert("L"))
     h, w = arr.shape
     y = int(min(max(row_y, 0), h - 1))
-    band = arr[max(0, y - 12):min(h, y + 13), max(0, x0):min(w, x1)]
+    band = arr[max(0, y - _sy(h, 12)):min(h, y + _sy(h, 13)), max(0, x0):min(w, x1)]
     if band.size == 0:
         return None
     col_max = band.max(axis=0)
@@ -676,7 +719,7 @@ def find_slider_geometry(pil_img, row_y, x0, x1):
         return None
     # 最长的亮段 = 滑轨
     a, b = max(runs, key=lambda r: r[1] - r[0])
-    if b - a < 40:
+    if b - a < _sx(w, 40):
         return None
     track_left, track_right = max(0, x0) + a, max(0, x0) + b
     counts = (band[:, a:b + 1] > 150).sum(axis=0).astype(float)
@@ -730,6 +773,10 @@ class GameDriver:
             import mss
             from PIL import Image
             pyautogui.FAILSAFE = False
+            pyautogui.PAUSE = 0
+            # v4.1：PAUSE 归零。pyautogui 默认每次调用后停 0.1 秒；scroll() 里
+            # moveTo + scroll 各停一次，等于每步白耗 0.2 秒以上。代码里已有明确的
+            # sleep 管理等待，不需要 pyautogui 再插停顿。
             self._gui = (pyautogui, mss, Image)
         return self._gui
 
@@ -738,7 +785,8 @@ class GameDriver:
         import subprocess
         found = []
         try:
-            out = subprocess.check_output(["tasklist"], text=True, errors="ignore")
+            out = subprocess.check_output(["tasklist"], text=True, errors="ignore",
+                                          creationflags=_CREATE_NO_WINDOW)
             upper = out.upper()
             for p in self.GAME_PROCESSES:
                 if p.upper() in upper:
@@ -754,7 +802,8 @@ class GameDriver:
         try:
             out = subprocess.check_output(
                 ["tasklist", "/FI", "IMAGENAME eq VALORANT-Win64-Shipping.exe",
-                 "/FO", "CSV", "/NH"], text=True, errors="ignore")
+                 "/FO", "CSV", "/NH"], text=True, errors="ignore",
+                creationflags=_CREATE_NO_WINDOW)
             for line in out.strip().splitlines():
                 parts = [p.strip('"') for p in line.split('","')]
                 if len(parts) >= 2 and parts[0].upper() == "VALORANT-WIN64-SHIPPING.EXE":
@@ -848,6 +897,19 @@ class GameDriver:
         pyautogui.moveTo(x if x is not None else w // 2,
                          y if y is not None else h // 2)
         pyautogui.scroll(amount)
+
+    def scroll_page(self, direction=-1, overlap_rows=5):
+        """滚大约一屏：刻度数 = 屏高 ÷ 行高 − 重叠行。
+        行高按 1080p 下 ROW_H=34px 随屏高缩放，故一屏的刻度数与分辨率无关
+        （1080/34 ≈ 31 刻度，减 5 行重叠后约 26 刻度/步）。
+        相邻截图重叠 overlap_rows 行（> 1 行高），不漏行；direction -1 往下、+1 往上。
+        v4.1：原来每步只 scroll(-5)（约 5 行，不到一屏的四分之一），
+        翻一页要十几步、每步还被 pyautogui PAUSE 拖 0.2 秒，识别翻页极慢。"""
+        pyautogui, _, _ = self._import_gui()
+        _, h = pyautogui.size()
+        row_h = ROW_H * h / 1080.0
+        clicks = max(3, int(h / row_h) - overlap_rows)
+        self.scroll(direction * clicks)
 
     def click(self, x, y, button="left"):
         pyautogui, _, _ = self._import_gui()
@@ -944,8 +1006,8 @@ class AIEngine:
                 if f0["conf"] >= 0.9 and "估算" not in f0.get("detail", "") \
                         and "兜底" not in f0.get("detail", "") and f0.get("value") != "":
                     continue
-            y0 = max(0, min(w["y"] for w in row_words) - 8)
-            y1 = min(img.size[1], max(w["y"] + w["h"] for w in row_words) + 8)
+            y0 = max(0, min(w["y"] for w in row_words) - _sy(img.size[1], 8))
+            y1 = min(img.size[1], max(w["y"] + w["h"] for w in row_words) + _sy(img.size[1], 8))
             x0 = max(0, name_end_x)
             x1 = img.size[0]
             if y1 <= y0 or x1 <= x0:
@@ -972,9 +1034,9 @@ class AIEngine:
                     vw = right[0]
                     vx, vy = vw["x"] + vw["w"] // 2, vw["y"] + vw["h"] // 2
                 else:
-                    vx, vy = int(name_end_x + 60), int(cy)
+                    vx, vy = int(name_end_x + _sx(img.size[0], 60)), int(cy)
                 found[item_id] = {"value": val, "conf": float(conf),
-                                  "x": int(name_end_x + 60), "y": int(cy),
+                                  "x": int(name_end_x + _sx(img.size[0], 60)), "y": int(cy),
                                   "vx": vx, "vy": vy, "detail": detail + "（值区放大重读）"}
         # 位置回退：仍未找到的项，若其在清单顺序里的前后邻居都已找到，
         # 且两邻居纵向之间恰有一行未匹配行、其值能按该项类型解析，则认领该行。
@@ -1024,9 +1086,9 @@ class AIEngine:
                     vw = right[0]
                     vx, vy = vw["x"] + vw["w"] // 2, vw["y"] + vw["h"] // 2
                 else:
-                    vx, vy = int(name_end_x + 60), int(cy)
+                    vx, vy = int(name_end_x + _sx(img.size[0], 60)), int(cy)
                 found[item_id] = {"value": val, "conf": 0.5,
-                                  "x": int(name_end_x + 60), "y": int(cy),
+                                  "x": int(name_end_x + _sx(img.size[0], 60)), "y": int(cy),
                                   "vx": vx, "vy": vy, "detail": "位置回退：" + detail}
         # 未识别行：所有含中文的行文本里，没被任何已识别项占用的
         unmatched = []
@@ -1058,11 +1120,18 @@ class AIEngine:
                 continue
             item_id, level, score = m
             if item_id in found:
-                continue
+                # 同名多项（如主要页内线/外线各一个“允许垂直缩放”）：取尚未认领的同名项。
+                # 只认同名候选，不放宽到别的项，避免把重叠屏的重复行错判给相似项。v4.1 新增。
+                same = [d for d in want_defs
+                        if _norm_text(d[4]) == _norm_text(BY_ID[item_id][4])
+                        and d[0] not in found]
+                if not same:
+                    continue
+                item_id, level, score = same[0][0], 1, 1.0
             if claimed:
                 cy0 = sum(w["y"] + w["h"] // 2 for w in row) / len(row)
                 for cy_c, owner in claimed.items():
-                    if abs(cy0 - cy_c) <= 15 and owner != item_id:
+                    if abs(cy0 - cy_c) <= _sy(pil_img.size[1], 15) and owner != item_id:
                         m = None
                         break
                 if m is None:
@@ -1117,9 +1186,9 @@ class AIEngine:
                 vw = right[0]
                 vx, vy = vw["x"] + vw["w"] // 2, vw["y"] + vw["h"] // 2
             else:
-                vx, vy = int(name_end_x + 60), int(cy)
+                vx, vy = int(name_end_x + _sx(pil_img.size[0], 60)), int(cy)
             found[item_id] = {"value": val, "conf": float(conf),
-                              "x": int(name_end_x + 60), "y": int(cy),
+                              "x": int(name_end_x + _sx(pil_img.size[0], 60)), "y": int(cy),
                               "vx": vx, "vy": vy, "detail": detail}
             # 估算值、空键位、兜底值都要进放大重读：放大常能读到真数字/真键
             if ("估算" in detail or "兜底" in detail
@@ -1154,7 +1223,7 @@ class AIEngine:
             raise GameNotRunningError("没找到游戏安装位置，请手动打开一次游戏。")
         self._log(f"正在启动游戏：{exe}")
         import subprocess
-        subprocess.Popen([exe], shell=False)
+        subprocess.Popen([exe], shell=False, creationflags=_CREATE_NO_WINDOW)
         for _ in range(30):
             time.sleep(5)
             if self.driver.is_running():
@@ -1237,14 +1306,16 @@ class AIEngine:
     # ---------- 系统翻页：先连拍截图到底，再并行 OCR ----------
     def capture_all_screens(self):
         """一屏一屏往下翻，每屏截图；滚后画面哈希不变 = 已到底，立即停。
-        每屏等 0.3 秒让内容稳定。返回截图列表（不含重复的底屏）。"""
-        self.driver.scroll(15)
+        每屏等 0.3 秒让内容稳定。返回截图列表（不含重复的底屏）。
+        v4.1：每步滚一屏（scroll_page，约 26 刻度，留 5 行重叠不漏行），
+        步数上限 60 -> 20（一屏约 31 行，20 步可覆盖 600+ 行，远超单页长度）。"""
+        self.driver.scroll_page(+1)
         time.sleep(0.3)
-        self.driver.scroll(15)
+        self.driver.scroll_page(+1)
         time.sleep(0.3)
         shots = []
         prev_hash = None
-        for i in range(60):
+        for i in range(20):
             if self._stop:
                 break
             img = self.driver.screenshot()
@@ -1255,7 +1326,7 @@ class AIEngine:
             shots.append(img)
             prev_hash = h
             self._status(f"正在翻页：第 {len(shots)} 屏…")
-            self.driver.scroll(-5)
+            self.driver.scroll_page(-1)
             time.sleep(0.3)
         return shots
 
@@ -1357,11 +1428,14 @@ class AIEngine:
         plan = [
             ("通用", [""]),
             ("控制", CONTROL_SUBTABS),
-            ("准星", [""]),
+            ("准星", CROSSHAIR_SUBTABS),  # v4.1：准星 4 个子页分开跑（v4 只跑一遍，读不到主要/开镜/狙击页）
             ("视频", VIDEO_SUBTABS),
             ("音频", AUDIO_SUBTABS),
-            ("观战", [""]),
+            ("观战", SPECTATE_SUBTABS),  # v4.1：观战 通用/控制 分开跑（K59+ 项在控制子页）
         ]
+        # 跨子页累积的已识别值：ADS 镜像判定要 C05（通用子页）+ C09（开镜瞄准子页）两个值，
+        # 单遍的 found 凑不齐，必须跨遍累积。
+        found_all = {}
         report = {"profile": profile_name, "found": 0, "missing": [],
                   "blocked": [], "unmatched": [], "dropdown_options": {}}
         for main_tab, subs in plan:
@@ -1384,12 +1458,19 @@ class AIEngine:
                 self.timer.start("OCR+匹配")
                 found, unmatched = self.recognize_images(shots, want)
                 self.timer.stop()
-                # 准星 ADS 镜像区：高级选项开且复制主准星关时，瞄准区有第二套同名行
-                if main_tab == "准星" and found.get("C05", {}).get("value") == "开" \
-                        and found.get("C09", {}).get("value") == "关":
-                    ads = self._match_crosshair_ads(shots)
+                # 准星 ADS 镜像区：使用高级选项开（C05，通用子页读到）且开镜使用基础准星关
+                # （C09，开镜瞄准子页读到）时，开镜瞄准子页有第二套同名行。只在开镜瞄准子页
+                # 这一遍跑（此时 _last_words 正是该子页的截图），整页匹配，不按分区标题切分
+                # （开镜瞄准页没有“瞄准”分区标题，v4 的切分法在该页永远触发不了）。
+                # 注意：先把本遍 found 并入 found_all 再判定——C09 就是本遍读到的。
+                found_all.update(found)
+                if main_tab == "准星" and sub == "开镜瞄准" \
+                        and found_all.get("C05", {}).get("value") == "开" \
+                        and found_all.get("C09", {}).get("value") == "关":
+                    ads = self._match_crosshair_ads(shots, whole_page=True)
                     for aid, info in ads.items():
                         found[aid] = info
+                    found_all.update(found)
                 for item_id, info in found.items():
                     self.store.set(item_id, info["value"], edited=False,
                                    conf=info["conf"], profile=profile_name)
@@ -1436,13 +1517,15 @@ class AIEngine:
         self._status("识别完成")
         return report
 
-    def _match_crosshair_ads(self, images):
-        """瞄准（ADS）区第二套同名行：按分区标题切分，存为 ADS:<id>。"""
+    def _match_crosshair_ads(self, images, whole_page=False):
+        """瞄准（ADS）区第二套同名行：按分区标题切分，存为 ADS:<id>。
+        whole_page=True：整页都是 ADS 行（开镜瞄准子页），不按分区标题切分——
+        该子页没有“瞄准”分区标题，旧切分法永远触发不了。v4.1 新增。"""
         ads_found = {}
         headers = {"准星配置文件": "profile", "通用": "general", "主准星": "primary",
                    "瞄准": "ads", "狙击镜": "sniper"}
         base_ids = [f"C{i:02d}" for i in range(10, 41)]
-        section = None
+        section = "ads" if whole_page else None
         for img, words in getattr(self, "_last_words", []):
             words = [w for w in words if w["conf"] >= 0.35]
             for row in cluster_rows(words, img.size[1]):
@@ -1464,7 +1547,14 @@ class AIEngine:
                 base_id = m[0]
                 aid = "ADS:" + base_id
                 if aid in ads_found:
-                    continue
+                    # 同名多项（内线/外线各一个“允许垂直缩放”）：取尚未认领的同名项。
+                    same = [i for i in base_ids
+                            if _norm_text(BY_ID[i][4]) == _norm_text(BY_ID[base_id][4])
+                            and ("ADS:" + i) not in ads_found]
+                    if not same:
+                        continue
+                    base_id = same[0]
+                    aid = "ADS:" + base_id
                 d = BY_ID[base_id]
                 name_end_x = 0
                 for w in row:
@@ -1476,7 +1566,7 @@ class AIEngine:
                     vx, vy = (right[0]["x"] + right[0]["w"] // 2,
                               right[0]["y"] + right[0]["h"] // 2) if right else (0, 0)
                     ads_found[aid] = {"value": val, "conf": float(conf),
-                                      "x": int(name_end_x + 60),
+                                      "x": int(name_end_x + _sx(img.size[0], 60)),
                                       "y": int(sum(w["y"] for w in row) / len(row)),
                                       "vx": vx, "vy": vy, "detail": "ADS 镜像区"}
         return ads_found
@@ -1496,8 +1586,9 @@ class AIEngine:
             words = [w for w in self._ocr.ocr_image(np.array(img)) if w["conf"] >= 0.35]
             opts = OPTIONS.get(item_id) or []
             found_opts = []
-            # 下拉弹出区域：行上下 500px 内的词，按 y 分组
-            near = [w for w in words if abs((w["y"] + w["h"] // 2) - info["vy"]) <= 500]
+            # 下拉弹出区域：行上下约半屏内的词，按 y 分组（范围随分辨率缩放）
+            near = [w for w in words
+                    if abs((w["y"] + w["h"] // 2) - info["vy"]) <= _sy(img.size[1], 500)]
             rows = cluster_rows(near, img.size[1])
             arr = np.asarray(img.convert("L"))
             for row in rows:
@@ -1517,8 +1608,8 @@ class AIEngine:
                         continue
                 cy = int(sum(w["y"] + w["h"] // 2 for w in row) / len(row))
                 cx = int(sum(w["x"] + w["w"] // 2 for w in row) / len(row))
-                y0, y1 = max(0, cy - 4), min(arr.shape[0], cy + 5)
-                x0, x1 = max(0, cx - 12), min(arr.shape[1], cx + 13)
+                y0, y1 = max(0, cy - _sy(arr.shape[0], 4)), min(arr.shape[0], cy + _sy(arr.shape[0], 5))
+                x0, x1 = max(0, cx - _sx(arr.shape[1], 12)), min(arr.shape[1], cx + _sx(arr.shape[1], 13))
                 bright = float(arr[y0:y1, x0:x1].mean()) if y1 > y0 and x1 > x0 else 0.0
                 found_opts.append((bright, cand, cx, cy))
             if not found_opts:
@@ -1555,12 +1646,12 @@ class AIEngine:
         return _norm_text(str(cur)) == _norm_text(str(want))
 
     def _reread_row(self, item_id, y_hint):
-        """重读某一行当前值：裁 y 附近 ±34px 的带子 OCR（小图，快）。"""
+        """重读某一行当前值：裁 y 附近 ±1 行高的带子 OCR（小图，快）。带宽随分辨率缩放。"""
         try:
             img = self.driver.screenshot()
             w, h = img.size
-            y0 = max(0, int(y_hint) - 34)
-            y1 = min(h, int(y_hint) + 35)
+            y0 = max(0, int(y_hint) - _sy(h, 34))
+            y1 = min(h, int(y_hint) + _sy(h, 35))
             crop = img.crop((0, y0, w, y1))
             import numpy as np
             words = [x for x in self._ocr.ocr_image(np.array(crop)) if x["conf"] >= 0.35]
@@ -1595,7 +1686,9 @@ class AIEngine:
             else:
                 # 法 2/3：拖动（首用全量拖动，后用误差微调）
                 img = self.driver.screenshot()
-                geo = find_slider_geometry(img, info["vy"], info["vx"] + 30, img.size[0] - 20)
+                geo = find_slider_geometry(img, info["vy"],
+                                           info["vx"] + _sx(img.size[0], 30),
+                                           img.size[0] - _sx(img.size[0], 20))
                 if geo is None:
                     self._log(f"滑条 [{item_id}] 未定位到滑轨，放弃拖动。")
                     break
@@ -1674,7 +1767,8 @@ class AIEngine:
         try:
             img = self.driver.screenshot()
             import numpy as np
-            band = img.crop((0, max(0, info["vy"] - 25), img.size[0], info["vy"] + 26))
+            band = img.crop((0, max(0, info["vy"] - _sy(img.size[1], 25)),
+                             img.size[0], info["vy"] + _sy(img.size[1], 26)))
             words = [w for w in self._ocr.ocr_image(np.array(band)) if w["conf"] >= 0.35]
             for w in words:
                 if w["text"] == want:
@@ -1702,7 +1796,8 @@ class AIEngine:
                 img = self.driver.screenshot()
                 words = [w for w in self._ocr.ocr_image(np.array(img))
                          if w["conf"] >= 0.35]
-                target = self._find_option_word(words, want, info["vy"], band=40)
+                target = self._find_option_word(words, want, info["vy"],
+                                                band=_sy(img.size[1], 40))
                 if target is not None:
                     self.driver.click(target["x"] + target["w"] // 2,
                                       target["y"] + target["h"] // 2)
@@ -1719,7 +1814,8 @@ class AIEngine:
             time.sleep(0.7)
             img = self.driver.screenshot()
             words = [w for w in self._ocr.ocr_image(np.array(img)) if w["conf"] >= 0.35]
-            target = self._find_option_word(words, want, info["vy"], band=500)
+            target = self._find_option_word(words, want, info["vy"],
+                                            band=_sy(img.size[1], 500))
             if target is None:
                 self.driver.press("esc")
                 time.sleep(0.4)
@@ -1765,6 +1861,10 @@ class AIEngine:
     def _apply_one(self, item_id, want, info, known):
         """改一项并校验。先查依赖：前置不满足就跳过并给原因。"""
         base_id = item_id.split(":", 1)[-1]
+        # v4.1 硬规则：永不应用项（V01 显示模式）——任何路径走到这里都直接跳过，
+        # 绝不写进游戏（改全屏独占会让工具抓不到画面）。
+        if base_id in NEVER_APPLY_IDS:
+            return "skip", NEVER_APPLY_REASON.get(base_id, "永不应用项，套用时跳过")
         for gate, req in DEPENDENCIES.get(base_id, []):
             gv = known.get(gate)
             if gv is None:
@@ -1813,10 +1913,19 @@ class AIEngine:
             by_tab = {}
             for item_id, it in items.items():
                 base_id = item_id.split(":", 1)[-1]
+                # v4.1 硬规则：永不应用项（V01 显示模式）直接记跳过，不进套用分组，
+                # 避免为它单独切标签页白跑一趟。
+                if base_id in NEVER_APPLY_IDS:
+                    report["skipped"].append(
+                        (item_id, NEVER_APPLY_REASON.get(base_id, "永不应用项，套用时跳过")))
+                    continue
                 d = BY_ID.get(base_id)
                 if not d:
                     continue
                 key = (d[1], d[2])
+                if item_id.startswith("ADS:"):
+                    # ADS 镜像项住在开镜瞄准子页，不是主要子页（C10 的 subtab 是主要）。v4.1
+                    key = (d[1], "开镜瞄准")
                 by_tab.setdefault(key, []).append((item_id, it["value"]))
             for (tab, sub), lst in sorted(by_tab.items(),
                                           key=lambda kv: TAB_ORDER.index(kv[0][0])):
@@ -1845,12 +1954,12 @@ class AIEngine:
         """一页内逐屏扫描 + 就地改 + 校验；改完的项即时从 pending 去掉；
         全页翻完仍有剩余则回顶重扫一遍。"""
         want_ids = [i for i in pending]
-        self.driver.scroll(15)
+        self.driver.scroll_page(+1)
         time.sleep(0.3)
-        self.driver.scroll(15)
+        self.driver.scroll_page(+1)
         time.sleep(0.3)
         prev_hash = None
-        for _ in range(60):
+        for _ in range(20):
             if self._stop or not pending:
                 break
             img = self.driver.screenshot()
@@ -1884,17 +1993,17 @@ class AIEngine:
                     report["failed"].append((item_id, str(detail)))
                     del pending[item_id]
             if pending:
-                self.driver.scroll(-5)
+                self.driver.scroll_page(-1)
                 time.sleep(0.3)
         # 第二遍：回顶重扫仍未找到的
         if pending:
             self._log(f"{tab}/{sub or '全部'} 第二遍重扫剩余 {len(pending)} 项。")
-            self.driver.scroll(15)
+            self.driver.scroll_page(+1)
             time.sleep(0.3)
-            self.driver.scroll(15)
+            self.driver.scroll_page(+1)
             time.sleep(0.3)
             prev_hash = None
-            for _ in range(60):
+            for _ in range(20):
                 if self._stop or not pending:
                     break
                 img = self.driver.screenshot()
@@ -1921,7 +2030,7 @@ class AIEngine:
                         report["failed"].append((item_id, str(detail)))
                     del pending[item_id]
                 if pending:
-                    self.driver.scroll(-5)
+                    self.driver.scroll_page(-1)
                     time.sleep(0.3)
         for item_id in list(pending):
             report["failed"].append((item_id, "翻到底也没找到该行"))
@@ -2026,6 +2135,8 @@ class App(tk.Tk):
         self.current_tab = "控制"
         self.current_sub = ""
         self.widgets = {}   # item_id -> {"kind", "var"/"entry", "status_lbl"}
+        self._busy = False  # 识别/套用/自测进行中：按钮禁用 + 状态轮询不覆盖操作状态
+        self.action_btns = []  # 5 个操作按钮（忙时禁用，防重复点）
         self._build()
         self._refresh_game_status()
 
@@ -2034,73 +2145,104 @@ class App(tk.Tk):
         st.theme_use("clam")
         st.configure("TFrame", background=BG)
         st.configure("Card.TFrame", background=CARD)
-        st.configure("TLabel", background=BG, foreground=TEXT, font=("Microsoft YaHei", 10))
-        st.configure("Title.TLabel", font=("Microsoft YaHei", 18, "bold"))
-        st.configure("Muted.TLabel", foreground=MUTED, font=("Microsoft YaHei", 9))
+        st.configure("TLabel", background=BG, foreground=TEXT, font=FONT_BODY)
+        st.configure("Title.TLabel", font=FONT_TITLE)
+        st.configure("Muted.TLabel", foreground=MUTED, font=FONT_META)
         st.configure("Section.TLabel", background=CARD, foreground=TEXT,
-                     font=("Microsoft YaHei", 11, "bold"))
+                     font=FONT_SECTION)
         st.configure("Unknown.TLabel", background=CARD, foreground=MUTED,
-                     font=("Microsoft YaHei", 9))
+                     font=FONT_META)
+        # 已改态：琥珀色（待提交），不再用品牌红——红只做主按钮与出错态，
+        # 否则“已改”会被读成“出错”（unslop：语义色只表意）
+        st.configure("Edited.TLabel", background=CARD, foreground=WARN,
+                     font=FONT_META)
         st.configure("Red.TButton", background=RED, foreground="#FFFFFF",
-                     font=("Microsoft YaHei", 11, "bold"), borderwidth=0, padding=10)
-        st.map("Red.TButton", background=[("active", "#E03A48")])
+                     font=FONT_BTN_PRIMARY, borderwidth=0, padding=12)
+        # apple-design §1：按下要有即时反馈——pressed 比 active 再深一档，
+        # 不要只等松开才变色
+        st.map("Red.TButton", background=[("pressed", RED_PRESSED),
+                                          ("active", "#E03A48")])
         st.configure("Dark.TButton", background=BTN_BG, foreground=TEXT,
-                     font=("Microsoft YaHei", 10), borderwidth=0, padding=8)
-        st.map("Dark.TButton", background=[("active", "#3A4A5A")])
+                     font=FONT_BTN, borderwidth=0, padding=8)
+        st.map("Dark.TButton", background=[("pressed", BTN_PRESSED),
+                                           ("active", HOVER)])
         st.configure("Tab.TButton", background=CARD, foreground=MUTED,
-                     font=("Microsoft YaHei", 11, "bold"), borderwidth=0, padding=10)
-        st.map("Tab.TButton", background=[("active", CARD2)],
+                     font=FONT_TAB, borderwidth=0, padding=12)
+        st.map("Tab.TButton", background=[("pressed", CARD2), ("active", CARD2)],
                foreground=[("active", TEXT)])
+        st.configure("TabSel.TButton", background=CARD2, foreground=TEXT,
+                     font=FONT_TAB, borderwidth=0, padding=12)
+        st.map("TabSel.TButton", background=[("pressed", CARD2), ("active", CARD2)])
         st.configure("SubTab.TButton", background=BG, foreground=MUTED,
-                     font=("Microsoft YaHei", 10), borderwidth=0, padding=6)
-        st.map("SubTab.TButton", background=[("active", CARD2)],
+                     font=FONT_BTN, borderwidth=0, padding=8)
+        st.map("SubTab.TButton", background=[("pressed", CARD2), ("active", CARD2)],
                foreground=[("active", TEXT)])
+        st.configure("SubTabSel.TButton", background=CARD2, foreground=TEXT,
+                     font=FONT_BTN, borderwidth=0, padding=8)
+        st.map("SubTabSel.TButton", background=[("pressed", CARD2), ("active", CARD2)])
         st.configure("TEntry", fieldbackground=ENTRY_BG, foreground=TEXT,
-                     borderwidth=0, font=("Microsoft YaHei", 10))
+                     borderwidth=0, font=FONT_BODY)
         st.configure("TCombobox", fieldbackground=ENTRY_BG, foreground=TEXT,
-                     borderwidth=0, font=("Microsoft YaHei", 10))
+                     borderwidth=0, font=FONT_BODY)
+        # 下拉弹出列表默认走系统配色，在深色界面里会闪白；统一成深色
+        self.option_add("*TCombobox*Listbox.background", ENTRY_BG)
+        self.option_add("*TCombobox*Listbox.foreground", TEXT)
+        self.option_add("*TCombobox*Listbox.selectBackground", RED)
+        self.option_add("*TCombobox*Listbox.selectForeground", "#FFFFFF")
 
     def _build(self):
         self._style()
         top = ttk.Frame(self)
-        top.pack(fill="x", padx=20, pady=12)
-        ttk.Label(top, text="Valorant 设置助手", style="Title.TLabel").pack(side="left")
+        top.pack(fill="x", padx=24, pady=12)
+        ttk.Label(top, text="Valorant 设置助手 v4", style="Title.TLabel").pack(side="left")
         self.profile_lbl = ttk.Label(top, text="档案：默认", foreground=MUTED)
         self.profile_lbl.pack(side="left", padx=(16, 0))
         self.status_lbl = ttk.Label(top, text="● 检测游戏中…", foreground=MUTED)
         self.status_lbl.pack(side="right")
         sub = ttk.Label(self, text="识别游戏设置 → 在软件里改 → 一键套用到游戏；没识别上的项保持空白，绝不乱写",
                         style="Muted.TLabel")
-        sub.pack(anchor="w", padx=20)
+        sub.pack(anchor="w", padx=24)
+        # 细分隔线：顶栏与导航之间只用发丝线，不用色块（unslop：深度来自发丝线与表面台阶）
+        tk.Frame(self, height=1, bg=HAIRLINE).pack(fill="x", padx=24, pady=(12, 0))
         # 主标签页（游戏内顺序）
         tabs = ttk.Frame(self)
-        tabs.pack(fill="x", padx=20, pady=(10, 0))
+        tabs.pack(fill="x", padx=24, pady=(12, 0))
+        self.tabs_frame = tabs
         self.tab_btns = {}
         for t in TAB_ORDER:
             b = ttk.Button(tabs, text=t, style="Tab.TButton",
                            command=lambda t=t: self._switch_tab(t))
-            b.pack(side="left", padx=2)
+            b.pack(side="left", padx=4)
             self.tab_btns[t] = b
+        # 选中标签下的红色指示条（此前选中的标签没有任何视觉区分，找不到“我在哪”）
+        self.tab_ind_wrap = ttk.Frame(self, height=2)
+        self.tab_ind_wrap.pack(fill="x", padx=24)
+        self.tab_ind_wrap.pack_propagate(False)
+        self.tab_indicator = tk.Frame(self.tab_ind_wrap, height=2, bg=RED)
+        tabs.bind("<Configure>", lambda e: self._position_tab_indicator())
         # 子标签页（控制 / 视频有；其余为空）
         self.subs_frame = ttk.Frame(self)
-        self.subs_frame.pack(fill="x", padx=20, pady=(6, 0))
+        self.subs_frame.pack(fill="x", padx=24, pady=(8, 0))
         self.sub_btns = {}
-        # 操作按钮
+        # 操作按钮：只有一个主按钮（套用到游戏，最终提交）；识别只是读取，
+        # 不应与提交动作抢红色（unslop：一屏一个主动作，其余安静）
         btns = ttk.Frame(self)
-        btns.pack(fill="x", padx=20, pady=10)
-        ttk.Button(btns, text="识别当前设置", style="Red.TButton",
-                   command=self._recognize).pack(side="left", padx=(0, 8))
-        ttk.Button(btns, text="完整识别（枚举下拉）", style="Dark.TButton",
-                   command=lambda: self._recognize(full=True)).pack(side="left", padx=(0, 8))
-        ttk.Button(btns, text="套用到游戏", style="Red.TButton",
-                   command=self._apply).pack(side="left", padx=(0, 8))
-        ttk.Button(btns, text="保存", style="Dark.TButton",
-                   command=self._save).pack(side="left", padx=(0, 8))
-        ttk.Button(btns, text="识别自测", style="Dark.TButton",
-                   command=self._selftest).pack(side="left")
+        btns.pack(fill="x", padx=24, pady=16)
+        self.action_btns = []
+        actions = [
+            ("识别当前设置", "Dark.TButton", self._recognize),
+            ("完整识别（枚举下拉）", "Dark.TButton", lambda: self._recognize(full=True)),
+            ("套用到游戏", "Red.TButton", self._apply),
+            ("保存", "Dark.TButton", self._save),
+            ("识别自测", "Dark.TButton", self._selftest),
+        ]
+        for i, (text, style, cmd) in enumerate(actions):
+            b = ttk.Button(btns, text=text, style=style, command=cmd)
+            b.pack(side="left", padx=(0, 8) if i < len(actions) - 1 else (0, 0))
+            self.action_btns.append(b)
         # 编辑区（卡片 + 可滚动 Canvas；Bug 5 修复：self.canvas + _sync_scroll + 钳制）
         main = ttk.Frame(self)
-        main.pack(fill="both", expand=True, padx=20)
+        main.pack(fill="both", expand=True, padx=24)
         card = ttk.Frame(main, style="Card.TFrame")
         card.pack(fill="both", expand=True)
         self.canvas = tk.Canvas(card, bg=CARD, highlightthickness=0)
@@ -2113,12 +2255,20 @@ class App(tk.Tk):
         self.canvas.bind_all("<MouseWheel>", self._on_wheel)
         self.canvas.pack(side="left", fill="both", expand=True, padx=8, pady=8)
         scroll.pack(side="right", fill="y")
-        # 日志
-        log_frm = ttk.LabelFrame(self, text="运行日志")
-        log_frm.pack(fill="x", padx=20, pady=(8, 14))
+        # 日志：不用 LabelFrame（clam 默认边框与标签颜色不在色阶里），
+        # 改用发丝线 + 安静的文字标题 + 日志区本身
+        log_frm = ttk.Frame(self)
+        log_frm.pack(fill="x", padx=24, pady=(16, 16))
+        tk.Frame(log_frm, height=1, bg=HAIRLINE).pack(fill="x", pady=(0, 8))
+        ttk.Label(log_frm, text="运行日志", style="Muted.TLabel").pack(anchor="w")
         self.log_box = tk.Text(log_frm, height=6, state="disabled", bg=CARD,
-                               fg=TEXT, font=("Consolas", 9), borderwidth=0)
-        self.log_box.pack(fill="x", padx=6, pady=6)
+                               fg=TEXT, font=FONT_LOG, borderwidth=0,
+                               spacing1=2, spacing3=2)
+        self.log_box.pack(fill="x", pady=(4, 0))
+        # 日志按性质着色（apple-design §16：反馈分四种——状态/完成/警告/出错）；
+        # 完成优先于出错，避免“套用完成：…失败 N 项”这类汇总行被染红
+        self.log_box.tag_configure("log_err", foreground=RED)
+        self.log_box.tag_configure("log_ok", foreground=GREEN)
         self._render_subtabs()
         self._render_tab()
         self._on_log(log("v4 已启动。点“识别当前设置”读游戏里的设置，改完点“套用到游戏”。"))
@@ -2144,18 +2294,47 @@ class App(tk.Tk):
         self._sync_scroll()
 
     def _switch_tab(self, tab):
+        self._collect()  # 切页前先收回当前页的编辑，别让已改的值丢了
         self.current_tab = tab
         self.current_sub = ""
         self._render_subtabs()
         self._render_tab()
         self.canvas.yview_moveto(0)  # 切页回顶
         self._sync_scroll()
+        self._mark_selected_tabs()
 
     def _switch_sub(self, sub):
+        self._collect()  # 同上：切子页前收回编辑
         self.current_sub = sub
         self._render_tab()
         self.canvas.yview_moveto(0)
         self._sync_scroll()
+        self._mark_selected_tabs()
+
+    def _mark_selected_tabs(self):
+        """选中态：主标签用 TabSel 样式 + 红色指示条；子标签用 SubTabSel 样式。
+        此前选中的标签没有任何视觉区分（找不到“我在哪”）。"""
+        for t, b in self.tab_btns.items():
+            b.configure(style="TabSel.TButton" if t == self.current_tab else "Tab.TButton")
+        for s, b in self.sub_btns.items():
+            b.configure(style="SubTabSel.TButton" if s == self.current_sub else "SubTab.TButton")
+        self._position_tab_indicator()
+
+    def _position_tab_indicator(self):
+        """把红色指示条放到当前主标签正下方；窗口未映射时几何尺寸为 0，直接跳过，
+        等 <Configure> 事件再定位。"""
+        b = self.tab_btns.get(self.current_tab)
+        if b is None:
+            return
+        try:
+            self.update_idletasks()
+            x = b.winfo_x()
+            w = b.winfo_width()
+        except Exception:
+            return
+        if w <= 1:
+            return
+        self.tab_indicator.place(x=x, y=0, width=w, height=2)
 
     def _render_subtabs(self):
         for w in self.subs_frame.winfo_children():
@@ -2168,11 +2347,14 @@ class App(tk.Tk):
             subs = VIDEO_SUBTABS
         elif self.current_tab == "音频":
             subs = AUDIO_SUBTABS
+        elif self.current_tab == "观战":
+            subs = SPECTATE_SUBTABS  # v4.1：观战页 通用/控制 子标签按钮
         for s in subs:
             b = ttk.Button(self.subs_frame, text=s, style="SubTab.TButton",
                            command=lambda s=s: self._switch_sub(s))
-            b.pack(side="left", padx=2)
+            b.pack(side="left", padx=4)
             self.sub_btns[s] = b
+        self._mark_selected_tabs()
 
     def _tab_items(self):
         """当前页要显示的项（按分区、顺序），含 ADS 镜像区。"""
@@ -2183,8 +2365,9 @@ class App(tk.Tk):
             for d in SETTINGS_DEF:
                 if d[1] == tab and d[2] == sub:
                     out.append((d[3], d[0], d))
-        elif tab in ("视频", "音频"):
-            subs = VIDEO_SUBTABS if tab == "视频" else AUDIO_SUBTABS
+        elif tab in ("视频", "音频", "观战"):
+            subs = (VIDEO_SUBTABS if tab == "视频" else
+                    AUDIO_SUBTABS if tab == "音频" else SPECTATE_SUBTABS)
             sub = self.current_sub or subs[0]
             for d in SETTINGS_DEF:
                 if d[1] == tab and d[2] == sub:
@@ -2221,6 +2404,8 @@ class App(tk.Tk):
 
     def _add_row(self, item_id, d, row):
         _, _, _, _, name_cn, _, kind = d
+        base_id = item_id.split(":", 1)[-1]
+        never_apply = base_id in NEVER_APPLY_IDS
         value, edited, conf = self.store.get(item_id)
         ttk.Label(self.inner, text=name_cn, background=CARD, foreground=TEXT).grid(
             row=row, column=0, sticky="w", padx=8, pady=4)
@@ -2228,20 +2413,29 @@ class App(tk.Tk):
             var = tk.StringVar(value=value if value is not None else "")
             frm = ttk.Frame(self.inner, style="Card.TFrame")
             frm.grid(row=row, column=1, sticky="w", padx=8, pady=4)
+            btns = {}
             for opt in ("开", "关"):
-                b = tk.Button(frm, text=opt, font=("Microsoft YaHei", 10),
+                b = tk.Button(frm, text=opt, font=FONT_BTN,
                               bg=CARD2 if var.get() == opt else ENTRY_BG,
                               fg=TEXT if var.get() == opt else MUTED,
-                              activebackground="#3A4A5A", relief="flat", padx=14, pady=2,
-                              command=lambda o=opt, v=var: self._set_toggle_var(v, o))
-                b.pack(side="left", padx=2)
-            self.widgets[item_id] = {"kind": kind, "var": var}
+                              activebackground=HOVER, relief="flat", padx=12, pady=4,
+                              command=lambda o=opt, v=var, iid=item_id: self._set_toggle_var(iid, v, o))
+                b.pack(side="left", padx=4)
+                btns[opt] = b
+            self.widgets[item_id] = {"kind": kind, "var": var, "btns": btns}
         elif kind == "choice":
             var = tk.StringVar(value=value if value is not None else "")
             opts = OPTIONS.get(item_id.split(":", 1)[-1]) or []
             cb = ttk.Combobox(self.inner, textvariable=var, values=opts, width=20)
+            if never_apply:
+                # v4.1 硬规则：永不应用项只读显示，不许改（改显示模式会切全屏独占，
+                # 工具将抓不到游戏画面）。
+                cb.configure(state="disabled")
             cb.grid(row=row, column=1, sticky="w", padx=8, pady=4)
             self.widgets[item_id] = {"kind": kind, "var": var}
+            if not never_apply:
+                # 下拉改完立刻刷新本行状态（不用等保存）
+                var.trace_add("write", lambda *a, iid=item_id: self._refresh_row_status(iid))
         elif kind in ("action", "mirror"):
             ttk.Label(self.inner, text="（游戏内操作，不参与识别）", style="Unknown.TLabel").grid(
                 row=row, column=1, sticky="w", padx=8, pady=4)
@@ -2251,25 +2445,70 @@ class App(tk.Tk):
             if value is not None:
                 e.insert(0, str(value))
             e.grid(row=row, column=1, sticky="w", padx=8, pady=4)
+            # 输入框失去焦点时刷新本行状态（不用等保存）
+            e.bind("<FocusOut>", lambda ev, iid=item_id: self._refresh_row_status(iid))
             self.widgets[item_id] = {"kind": kind, "entry": e}
-        # 状态列：未知=灰字“未识别”，已改=红点
-        if value is None:
+        # 状态列：永不应用项显示“永不应用”；未知=灰字“未识别”，已改=琥珀点
+        if never_apply:
+            st = ttk.Label(self.inner, text="永不应用", style="Unknown.TLabel")
+        elif value is None:
             st = ttk.Label(self.inner, text="未识别", style="Unknown.TLabel")
         elif edited:
-            st = ttk.Label(self.inner, text="● 已改", background=CARD, foreground=RED,
-                           font=("Microsoft YaHei", 9))
+            st = ttk.Label(self.inner, text="● 已改", style="Edited.TLabel")
         else:
-            st = ttk.Label(self.inner, text="", background=CARD)
+            st = ttk.Label(self.inner, text="", style="Unknown.TLabel")
         st.grid(row=row, column=2, sticky="w", padx=8, pady=4)
         self.widgets[item_id]["status_lbl"] = st
+        # 同类行同高（unslop：列表行一个高度、一个间距）
+        self.inner.grid_rowconfigure(row, minsize=ROW_MIN_H)
 
-    def _set_toggle_var(self, var, opt):
+    def _set_toggle_var(self, item_id, var, opt):
+        """开关点按：只就地刷新两个按钮和本行状态，不重建整页。
+        v4 旧逻辑是 set 后立刻 _render_tab()，重建时 var 按存档值重建，
+        点按当场就被还原（86 个开关项都改不动）；且整页重建会吃掉按下反馈、
+        丢焦点、滚回顶部附近。改动仍只进 var，真正入库还是 _collect()（保存/套用时）。"""
         var.set(opt)
-        self._render_tab()
+        w = self.widgets.get(item_id)
+        if not w:
+            return
+        for o, b in w.get("btns", {}).items():
+            sel = (o == opt)
+            b.configure(bg=CARD2 if sel else ENTRY_BG,
+                        fg=TEXT if sel else MUTED)
+        self._refresh_row_status(item_id)
+
+    def _widget_value(self, w):
+        """读一行界面上的当前值（不碰存档）。"""
+        kind = w["kind"]
+        if kind in ("action", "mirror"):
+            return None
+        if kind in ("toggle", "choice"):
+            return w["var"].get().strip()
+        return w["entry"].get().strip()
+
+    def _refresh_row_status(self, item_id):
+        """按界面值与存档值对比，刷新一行的状态列（不重建整页）。"""
+        w = self.widgets.get(item_id)
+        if not w or "status_lbl" not in w:
+            return
+        if item_id.split(":", 1)[-1] in NEVER_APPLY_IDS:
+            return  # 永不应用项的状态列固定不变
+        value, edited, _ = self.store.get(item_id)
+        cur = self._widget_value(w)
+        lbl = w["status_lbl"]
+        if cur in (None, "") and value is None:
+            lbl.configure(text="未识别", style="Unknown.TLabel")
+        elif cur != value or edited:
+            lbl.configure(text="● 已改", style="Edited.TLabel")
+        else:
+            lbl.configure(text="", style="Unknown.TLabel")
 
     def _collect(self):
         """把界面值收回 store：只有用户改过的值才标 edited；空白保持未知。"""
         for item_id, w in self.widgets.items():
+            # v4.1 硬规则：永不应用项（V01 显示模式）不收编辑值，识别到的值只读显示。
+            if item_id.split(":", 1)[-1] in NEVER_APPLY_IDS:
+                continue
             kind = w["kind"]
             if kind in ("action", "mirror"):
                 continue
@@ -2291,7 +2530,24 @@ class App(tk.Tk):
     def _on_log(self, line):
         def _append():
             self.log_box.configure(state="normal")
-            self.log_box.insert("end", line + "\n")
+            # 完成行优先：汇总行“套用完成：…失败 N 项”含“失败”二字，不能先判出错
+            if "完成" in line:
+                tag = "log_ok"
+            elif any(k in line for k in ("失败", "出错", "错误", "未完成")):
+                tag = "log_err"
+            else:
+                tag = None
+            if tag:
+                self.log_box.insert("end", line + "\n", tag)
+            else:
+                self.log_box.insert("end", line + "\n")
+            # 只保留最近 500 行，避免长识别过程无限增长
+            try:
+                nlines = int(self.log_box.index("end-1c").split(".")[0])
+                if nlines > 500:
+                    self.log_box.delete("1.0", "%d.0" % (nlines - 500))
+            except Exception:
+                pass
             self.log_box.see("end")
             self.log_box.configure(state="disabled")
         self.after(0, _append)
@@ -2300,6 +2556,17 @@ class App(tk.Tk):
         def _set():
             self.status_lbl.configure(text="● " + msg)
         self.after(0, _set)
+
+    def _set_busy(self, busy):
+        """操作进行中：禁用 5 个操作按钮（防重复点开两个识别线程），
+        并让状态轮询不再覆盖“正在识别/套用…”的操作状态。"""
+        self._busy = busy
+        state = "disabled" if busy else "normal"
+        for b in self.action_btns:
+            try:
+                b.configure(state=state)
+            except Exception:
+                pass
 
     def _refresh_game_status(self):
         def check():
@@ -2311,7 +2578,9 @@ class App(tk.Tk):
                 fg = GREEN if ok else RED
             except Exception:
                 text, fg = "● 仅 Windows 可操作游戏", MUTED
-            self.after(0, lambda: self.status_lbl.configure(text=text, foreground=fg))
+            # 忙时不覆盖操作状态（此前“正在识别…”最多 5 秒就被轮询刷掉）
+            if not self._busy:
+                self.after(0, lambda: self.status_lbl.configure(text=text, foreground=fg))
         threading.Thread(target=check, daemon=True).start()
         self.after(5000, self._refresh_game_status)
 
@@ -2325,15 +2594,19 @@ class App(tk.Tk):
 
     def _recognize(self, full=False):
         def run():
-            self._on_status("正在识别…")
-            self.engine.full_dropdowns = full
+            self.after(0, lambda: self._set_busy(True))
             try:
-                rep = self.engine.recognize_all(ask_launch=self._ask_launch)
-            except (GameNotRunningError, SettingsOpenError) as e:
-                self.after(0, lambda: messagebox.showwarning("识别未完成", str(e)))
-                self._on_status("识别未完成")
-                return
-            self.after(0, self._after_recognize, rep)
+                self._on_status("正在识别…")
+                self.engine.full_dropdowns = full
+                try:
+                    rep = self.engine.recognize_all(ask_launch=self._ask_launch)
+                except (GameNotRunningError, SettingsOpenError) as e:
+                    self.after(0, lambda: messagebox.showwarning("识别未完成", str(e)))
+                    self._on_status("识别未完成")
+                    return
+                self.after(0, self._after_recognize, rep)
+            finally:
+                self.after(0, lambda: self._set_busy(False))
         threading.Thread(target=run, daemon=True).start()
 
     def _after_recognize(self, rep):
@@ -2349,20 +2622,24 @@ class App(tk.Tk):
 
     def _apply(self):
         def run():
-            self._on_status("正在套用…")
-            self._collect()
-            self.store.save()
+            self.after(0, lambda: self._set_busy(True))
             try:
-                rep = self.engine.apply_all(ask_launch=self._ask_launch)
-            except (GameNotRunningError, SettingsOpenError) as e:
-                self.after(0, lambda: messagebox.showwarning("套用未完成", str(e)))
-                self._on_status("套用未完成")
-                return
-            self.after(0, lambda: messagebox.showinfo(
-                "套用完成",
-                f"改了 {rep['applied']} 项；跳过 {len(rep['skipped'])} 项；"
-                f"失败 {len(rep['failed'])} 项。\n耗时：{rep.get('timings', '')}"))
-            self._on_status("套用完成")
+                self._on_status("正在套用…")
+                self._collect()
+                self.store.save()
+                try:
+                    rep = self.engine.apply_all(ask_launch=self._ask_launch)
+                except (GameNotRunningError, SettingsOpenError) as e:
+                    self.after(0, lambda: messagebox.showwarning("套用未完成", str(e)))
+                    self._on_status("套用未完成")
+                    return
+                self.after(0, lambda: messagebox.showinfo(
+                    "套用完成",
+                    f"改了 {rep['applied']} 项；跳过 {len(rep['skipped'])} 项；"
+                    f"失败 {len(rep['failed'])} 项。\n耗时：{rep.get('timings', '')}"))
+                self._on_status("套用完成")
+            finally:
+                self.after(0, lambda: self._set_busy(False))
         threading.Thread(target=run, daemon=True).start()
 
     def _selftest(self):
@@ -2374,15 +2651,19 @@ class App(tk.Tk):
             return
 
         def run():
-            self._on_status("正在自测…")
-            per_file, summary = selftest_on_images(files)
-            lines = [f"{p['file']}：识别到 {p['found']} 项" for p in per_file]
-            if summary["rate"] is not None:
-                lines.append(f"准确率：{summary['rate'] * 100:.1f}% "
-                             f"（对 {summary['right']} / 错 {summary['wrong']} / "
-                             f"漏 {summary['missed']}）")
-            self.after(0, lambda: messagebox.showinfo("识别自测", "\n".join(lines)))
-            self._on_status("自测完成")
+            self.after(0, lambda: self._set_busy(True))
+            try:
+                self._on_status("正在自测…")
+                per_file, summary = selftest_on_images(files)
+                lines = [f"{p['file']}：识别到 {p['found']} 项" for p in per_file]
+                if summary["rate"] is not None:
+                    lines.append(f"准确率：{summary['rate'] * 100:.1f}% "
+                                 f"（对 {summary['right']} / 错 {summary['wrong']} / "
+                                 f"漏 {summary['missed']}）")
+                self.after(0, lambda: messagebox.showinfo("识别自测", "\n".join(lines)))
+                self._on_status("自测完成")
+            finally:
+                self.after(0, lambda: self._set_busy(False))
         threading.Thread(target=run, daemon=True).start()
 
     def on_close(self):
