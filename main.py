@@ -965,10 +965,11 @@ class GameDriver:
     def scroll(self, amount, x=None, y=None):
         pyautogui, _, _ = self._import_gui()
         w, h = pyautogui.size()
-        # v4.3：滚轮默认停在设置列表右侧的滚动条轨道上（约 0.965w, 0.5h），
-        # 不再停屏幕中央——中央正好压在设置列表上，滚轮经过滑条行可能改动滑条值，
-        # 既动到游戏设置，又让截图每张不同、到底判定对不上。显式传 x/y 的调用不受影响。
-        pyautogui.moveTo(x if x is not None else _sx(w, 1853),
+        # v4.4：滚轮默认停在设置列表左侧的行名区（约 0.30w, 0.5h）。
+        # v4.3 曾改停滚动条轨道（0.965w），实测游戏里滚轮在那根本不翻页——光标须压在
+        # 可滚动的列表面板上；行名区在面板内、又远离右侧的滑条/下拉，滚轮误触不到控件。
+        # 显式传 x/y 的调用不受影响。
+        pyautogui.moveTo(x if x is not None else _sx(w, 576),
                          y if y is not None else _sy(h, 540))
         pyautogui.scroll(amount)
 
@@ -2799,7 +2800,7 @@ class CapsuleButton(tk.Canvas):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Valorant 设置助手 v4.3")
+        self.title("Valorant 设置助手 v4.4")
         self.geometry("960x640")  # v4.2：按钮从 5 个加到 8 个（预设×2 + 停止），900 宽装不下
         self.minsize(900, 600)
         self.configure(bg=BG)
