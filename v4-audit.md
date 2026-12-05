@@ -739,3 +739,25 @@ v4.3 把 `GameDriver.scroll` 的滚轮落点从屏幕中央改到滚动条轨道
 - py_compile 通过；`--ui-smoke` 通过（tabs=6 rows=17）。
 - headless 断言：1440x1080 下 `scroll(-26)` 的 moveTo 为 (432, 540) = 0.30w × 0.5h。
 - 真机待验证：落点在行名区是否正常翻页（v4.2 的中央落点可翻页，行名区同属一个面板，预期可翻页）。
+
+---
+
+## v4.5（2026-12-06 03:29，用户真机反馈两项，v4.3 上测出）
+
+### 1. 侧键绑定一遇到就卡死
+- **根因**：`KEY_SEND` 把鼠标侧键1/2 映射为 `("mouse", "x1"/"x2")`，`_send_single_key` 调 `pyautogui.click(..., button="x1")`；pyautogui 0.9.54 的 Windows `_mouseDown` 只认 left/middle/right，传 x1 直接抛 `ValueError`。`_apply_tab` 里 `_apply_one` 调用没有任何 try/except，异常一路杀死引擎线程，界面停在半途、停止键也无响应，看起来就是“卡住了”。已用 pyautogui 0.9.54 源码核实（`button not in (LEFT, MIDDLE, RIGHT)` 即 raise）。
+- **改法**：
+  - 新增 `GameDriver.click_xbutton(x, y, which)`：走 `ctypes.windll.user32.mouse_event` 直发 XBUTTON1/XBUTTON2（XDOWN 0x0080 / XUP 0x0100），`_send_single_key` 里 x1/x2 改走它；左/中/右键与滚轮不动。
+  - `_apply_tab` 里 `_apply_one` 包 try/except：单项异常记为该项失败（“套用出错：…”），继续下一项，绝不再因一行卡死整轮。
+
+### 2. 灵敏度识别不准（G03/G04/G05）
+- **根因**：滑条数字 OCR 读错一位数字（如 1.00→7.00、0.35→0.85）时只要还在量程内就直接采信；手柄位置几何（`find_slider_geometry`）只在“完全读不到数字”时才兜底，从不交叉校验。
+- **改法**：
+  - 新增 `_slider_cross_check`：读到滑条数字后算手柄估算，差出容差（3 个最小刻度与量程 3% 的较大者，G03 为 0.3）就取手柄估算（detail 带“手柄位置校验”标记，conf 0.6）；一致时原值不动。两路数字返回点（直读、I/l/O 修正）都走它。
+  - 手柄校验过的行进 `needs_zoom`，值区 3 倍放大重读；二档/三档合并时只采纳与手柄估算一致的重读数，否则保留手柄估算（防同一批错数字换个高置信度又盖回来）。
+  - 新增 `_slider_geo_tol` 供三处共用。
+
+### 验证
+- `v45_test.py` 12/12 通过：侧键1/2 改走 click_xbutton（左键/字母键对照不变）；`_apply_one` 抛异常不逃出 `_apply_tab`、记失败继续；合成滑条图上 7.00/0.35（手柄 10%）纠为约 1.01、1.00（手柄 95%）纠为约 9.48，正确读数原样保留，无图时不校验。
+- py_compile 通过；`--ui-smoke` 通过（tabs=6 rows=17）。
+- 真机待验证：侧键绑定套用是否生效（Win32 XBUTTON 直发）、灵敏度在真实截图上的纠错效果、单项异常兜底是否还会在别的路径卡住。

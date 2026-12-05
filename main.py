@@ -555,6 +555,43 @@ def _parse_key_words(words):
     return None
 
 
+def _slider_geo_tol(item_id):
+    """滑条手柄估算的容差：取 3 个最小刻度与量程 3% 的较大者。"""
+    rng = SLIDER_RANGES.get(item_id)
+    if not rng:
+        return 0.3
+    return max(3 * 10 ** -rng[2], 0.03 * (rng[1] - rng[0]))
+
+
+def _slider_cross_check(item_id, val_str, conf, detail, pil_img, row_words, name_end_x):
+    """滑条数字与手柄位置交叉校验（v4.5：灵敏度 1.00 常被 OCR 读成 7.00，
+    在量程内、旧逻辑直接采信）。手柄位置是独立的几何证据：OCR 数字与手柄
+    估算差出容差时，取手柄估算（detail 带“手柄位置校验”标记，供后续放大
+    重读时只采纳与手柄一致的读数）。"""
+    if pil_img is None:
+        return val_str, conf, detail
+    try:
+        val = float(str(val_str).replace(",", ""))
+    except (TypeError, ValueError):
+        return val_str, conf, detail
+    rng = SLIDER_RANGES.get(item_id)
+    if rng is None:
+        return val_str, conf, detail
+    row_y = sum(w["y"] + w["h"] // 2 for w in row_words) / len(row_words)
+    geo = find_slider_geometry(pil_img, row_y, name_end_x + 10,
+                               pil_img.size[0] - _sx(pil_img.size[0], 20))
+    if geo is None:
+        return val_str, conf, detail
+    tl, tr, hx = geo
+    if tr <= tl:
+        return val_str, conf, detail
+    est = rng[0] + (hx - tl) / (tr - tl) * (rng[1] - rng[0])
+    if abs(val - est) <= _slider_geo_tol(item_id):
+        return val_str, conf, detail
+    return (str(round(est, rng[2])), 0.6,
+            f"手柄位置校验：OCR读{val_str}，手柄估算{round(est, rng[2])}")
+
+
 def parse_row_value(item_id, kind, row_words, name_end_x, pil_img=None):
     """解析一行里名字右侧的值。返回 (value, conf, detail)。
     value=None 表示该行解析失败（不是“未绑定”）；未绑定返回 ("", conf)。
@@ -595,7 +632,8 @@ def parse_row_value(item_id, kind, row_words, name_end_x, pil_img=None):
                 rng = SLIDER_RANGES.get(item_id)
                 if rng and not (rng[0] - 1e-9 <= val <= rng[1] + 1e-9):
                     return None, 0.0, "滑杆值超出量程"
-                return m.group(0), w["conf"], "数字"
+                return _slider_cross_check(item_id, m.group(0), w["conf"], "数字",
+                                           pil_img, row_words, name_end_x)
             # I/l/O 易混修正：只对“看起来像数字”的词做（纯数字/I/l/O/小数点），
             # 否则 "Dot" 会被改成 "D0t" 读出假数字 0。
             if re.fullmatch(r"[0-9IlOo.,\-]+", w["text"]):
@@ -610,7 +648,9 @@ def parse_row_value(item_id, kind, row_words, name_end_x, pil_img=None):
                     rng = SLIDER_RANGES.get(item_id)
                     if rng and not (rng[0] - 1e-9 <= val <= rng[1] + 1e-9):
                         return None, 0.0, "滑杆值超出量程"
-                    return m2.group(0), w["conf"], "数字（I/l/O 易混修正）"
+                    return _slider_cross_check(item_id, m2.group(0), w["conf"],
+                                               "数字（I/l/O 易混修正）",
+                                               pil_img, row_words, name_end_x)
         # 无数字 fallback：音频类滑条不显示数字，值只能从手柄位置估算
         if pil_img is not None:
             row_y = sum(w["y"] + w["h"] // 2 for w in row_words) / len(row_words)
@@ -992,6 +1032,19 @@ class GameDriver:
         pyautogui, _, _ = self._import_gui()
         pyautogui.click(x, y, button=button)
 
+    def click_xbutton(self, x, y, which="x1"):
+        """点鼠标侧键（XBUTTON1/XBUTTON2）。pyautogui 只认 left/middle/right，
+        传 "x1"/"x2" 会直接抛 ValueError（v4.3 真机 bug：套用遇到侧键绑定就卡死，
+        异常杀死引擎线程、界面停在半途）。改走 Win32 mouse_event 直发。"""
+        pyautogui, _, _ = self._import_gui()
+        pyautogui.moveTo(x, y)
+        import ctypes
+        user32 = ctypes.windll.user32
+        data = 0x0001 if which == "x1" else 0x0002
+        user32.mouse_event(0x0080, 0, 0, data, 0)  # MOUSEEVENTF_XDOWN
+        time.sleep(0.05)
+        user32.mouse_event(0x0100, 0, 0, data, 0)  # MOUSEEVENTF_XUP
+
     def drag(self, x1, y1, x2, y2, duration=0.4):
         pyautogui, _, _ = self._import_gui()
         pyautogui.moveTo(x1, y1)
@@ -1120,6 +1173,14 @@ class AIEngine:
                 img, words2, missing + weak,
                 claimed={f["y"]: i for i, f in found.items()})
             for k, v in found2.items():
+                if k in found and "手柄位置校验" in found[k].get("detail", ""):
+                    # v4.5：手柄校验过的滑条值，只采纳与手柄估算一致的重读数；
+                    # 否则是同一批错数字换了个置信度，保留手柄估算。
+                    try:
+                        if abs(float(v["value"]) - float(found[k]["value"])) > _slider_geo_tol(k):
+                            continue
+                    except (TypeError, ValueError):
+                        continue
                 if k not in found or v["conf"] > found[k]["conf"]:
                     found[k] = v
             needs_zoom.update(zoom2)
@@ -1150,10 +1211,18 @@ class AIEngine:
             val, conf, detail = parse_row_value(item_id, BY_ID[item_id][6], zrow, name_end_x, img)
             if val is None:
                 continue
-            if item_id not in found or conf > found[item_id]["conf"] \
-                    or "估算" in found[item_id].get("detail", "") \
-                    or "兜底" in found[item_id].get("detail", "") \
-                    or found[item_id].get("value") == "":
+            replace = (item_id not in found or conf > found[item_id]["conf"]
+                       or "估算" in found[item_id].get("detail", "")
+                       or "兜底" in found[item_id].get("detail", "")
+                       or found[item_id].get("value") == "")
+            if replace and "手柄位置校验" in found.get(item_id, {}).get("detail", ""):
+                # v4.5：手柄校验过的滑条值，放大重读只有与手柄估算一致才采纳，
+                # 否则保留手柄估算（放大也可能读出同一批错数字）。
+                try:
+                    replace = abs(float(val) - float(found[item_id]["value"])) <= _slider_geo_tol(item_id)
+                except (TypeError, ValueError):
+                    replace = False
+            if replace:
                 cy = sum(w["y"] + w["h"] // 2 for w in row_words) / len(row_words)
                 right = [w for w in zrow if w["x"] > name_end_x + 10]
                 if right:
@@ -1315,6 +1384,10 @@ class AIEngine:
             if val is None:
                 needs_zoom[item_id] = (row, name_end_x)
                 continue
+            if "手柄位置校验" in detail:
+                # v4.5：手柄校验过的滑条值也进放大重读——3 倍放大常能读对数字，
+                # 读对了就用精确数字（需与手柄估算一致才采纳，见 read_screen_image）。
+                needs_zoom[item_id] = (row, name_end_x)
             cy = sum(w["y"] + w["h"] // 2 for w in row) / len(row)
             # 值格中心（应用时点这里）：取名字右侧第一个词的中心
             right = [w for w in row if w["x"] > name_end_x + 10]
@@ -2035,8 +2108,14 @@ class AIEngine:
         if k[0] == "key":
             self.driver.press(k[1])
         elif k[0] == "mouse":
-            self.driver.click(self.driver.size()[0] // 2, self.driver.size()[1] // 2,
-                              button=k[1])
+            if k[1] in ("x1", "x2"):
+                # v4.5：侧键不走 pyautogui.click（它只认 left/middle/right，
+                # 传 x1/x2 会抛 ValueError 杀死引擎线程）。改走 Win32 直发。
+                self.driver.click_xbutton(self.driver.size()[0] // 2,
+                                          self.driver.size()[1] // 2, k[1])
+            else:
+                self.driver.click(self.driver.size()[0] // 2, self.driver.size()[1] // 2,
+                                  button=k[1])
         elif k[0] == "wheel":
             self.driver.scroll(k[1])
 
@@ -2277,7 +2356,12 @@ class AIEngine:
                     del pending[item_id]
                     continue
                 self.timer.start("应用-操作+校验")
-                status, detail = self._apply_one(item_id, want, info, known)
+                # v4.5：单项异常绝不能杀死整轮套用（v4.3 教训：侧键抛 ValueError 后
+                # 引擎线程直接死亡、界面卡在半途）。异常记为该项失败，继续下一项。
+                try:
+                    status, detail = self._apply_one(item_id, want, info, known)
+                except Exception as e:
+                    status, detail = "fail", f"套用出错：{e}"
                 self.timer.stop()
                 if status == "ok":
                     report["applied"] += 1
@@ -2800,7 +2884,7 @@ class CapsuleButton(tk.Canvas):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Valorant 设置助手 v4.4")
+        self.title("Valorant 设置助手 v4.5")
         self.geometry("960x640")  # v4.2：按钮从 5 个加到 8 个（预设×2 + 停止），900 宽装不下
         self.minsize(900, 600)
         self.configure(bg=BG)
