@@ -1190,8 +1190,11 @@ class AIEngine:
         for item_id, (row_words, name_end_x) in list(needs_zoom.items()):
             if item_id in found:
                 f0 = found[item_id]
+                # v4.7：滑条不跳过放大核对——整屏读数再自信也可能是错数字，
+                # 必须用放大重读验一遍。
                 if f0["conf"] >= 0.9 and "估算" not in f0.get("detail", "") \
-                        and "兜底" not in f0.get("detail", "") and f0.get("value") != "":
+                        and "兜底" not in f0.get("detail", "") and f0.get("value") != "" \
+                        and BY_ID[item_id][6] != "slider":
                     continue
             y0 = max(0, min(w["y"] for w in row_words) - _sy(img.size[1], 8))
             y1 = min(img.size[1], max(w["y"] + w["h"] for w in row_words) + _sy(img.size[1], 8))
@@ -1207,14 +1210,18 @@ class AIEngine:
             for w in zwords:
                 w["x"] = w["x"] // 3 + x0; w["y"] = w["y"] // 3 + y0
                 w["w"] //= 3; w["h"] //= 3
-            zrow = sorted(list(row_words) + zwords, key=lambda w: w["x"])
+            # v4.7：值区词只取放大重读的结果——原行里的旧值词（如错读的 7.00）
+            # 若留在行里，解析会先撞上它，放大读对了也白读；名字词仍取原行。
+            zrow = sorted([w for w in row_words if w["x"] <= name_end_x + 10] + zwords,
+                          key=lambda w: w["x"])
             val, conf, detail = parse_row_value(item_id, BY_ID[item_id][6], zrow, name_end_x, img)
             if val is None:
                 continue
             replace = (item_id not in found or conf > found[item_id]["conf"]
                        or "估算" in found[item_id].get("detail", "")
                        or "兜底" in found[item_id].get("detail", "")
-                       or found[item_id].get("value") == "")
+                       or found[item_id].get("value") == ""
+                       or BY_ID[item_id][6] == "slider")
             if replace and "手柄位置校验" in found.get(item_id, {}).get("detail", ""):
                 # v4.5：手柄校验过的滑条值，放大重读只有与手柄估算一致才采纳，
                 # 否则保留手柄估算（放大也可能读出同一批错数字）。
@@ -1387,6 +1394,11 @@ class AIEngine:
             if "手柄位置校验" in detail:
                 # v4.5：手柄校验过的滑条值也进放大重读——3 倍放大常能读对数字，
                 # 读对了就用精确数字（需与手柄估算一致才采纳，见 read_screen_image）。
+                needs_zoom[item_id] = (row, name_end_x)
+            elif d[6] == "slider" and detail.startswith("数字"):
+                # v4.7：有数字的滑条一律放大核对——整屏 OCR 读小数字常错位
+                # （如 1.00→7.00），且错得自信时不会触发任何重读；值区裁出来
+                # 放大 3 倍直接读字才是正路，手柄位置只当裁判。
                 needs_zoom[item_id] = (row, name_end_x)
             cy = sum(w["y"] + w["h"] // 2 for w in row) / len(row)
             # 值格中心（应用时点这里）：取名字右侧第一个词的中心
@@ -2884,7 +2896,7 @@ class CapsuleButton(tk.Canvas):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Valorant 设置助手 v4.6")
+        self.title("Valorant 设置助手 v4.7")
         self.geometry("960x640")  # v4.2：按钮从 5 个加到 8 个（预设×2 + 停止），900 宽装不下
         self.minsize(900, 600)
         self.configure(bg=BG)
